@@ -55,6 +55,7 @@
 
   /* contenido */
   main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 16px; padding: 24px 32px; overflow-y: auto; }
+  main > * { flex-shrink: 0; }   /* sin esto la ficha se encoge y se corta en vez de que main haga scroll */
   .bar { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px; }
   .bar .head { flex: 1 1 320px; min-width: 0; }
   .crumb { font-size: 13px; color: var(--dim); margin-bottom: 4px; }
@@ -73,7 +74,7 @@
 
   /* escenario: una tarjeta por panel, a la proporción del banner */
   #stage { display: flex; flex-direction: column; align-items: center; gap: 12px; }
-  .card { width: min(100%, calc((100vh - 330px) * var(--ar))); min-width: min(100%, 480px); margin: 0; padding: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); }
+  .card { width: min(100%, calc((100vh - 360px) * var(--ar))); min-width: min(100%, 480px); margin: 0; padding: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); }
   #stage.compare .card { width: min(100%, calc((100vh - 290px) / 2 * var(--ar))); padding: 10px 12px 12px; }
   .card figcaption { display: flex; gap: 8px; margin-bottom: 8px; font-size: 13px; }
   .card figcaption b { font-weight: 600; }
