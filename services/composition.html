@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Services Tunnel Loop</title>
+<!--
+  Réplica del banner "Services" (ref/: cuadros del video original de 8 s, 1302×478, 30 fps).
+  Túnel HUD visto desde adentro, con el punto de fuga abajo a la derecha (≈ 900, 455). La cámara avanza lento:
+  todo se aleja del centro (zoom ≈ ×1.45 por loop, medido). Capas, de adentro hacia afuera:
+    - núcleo: agujero oscuro, anillo de luz azul desenfocado y una nube de bokeh;
+    - arcos concéntricos finos (violeta, azul, cian), continuos o punteados, nítidos en la zona media;
+    - trazos de circuito en escalón (arco + quiebre radial + arco) con un nodo cian en la punta;
+    - polvo: puntos diminutos blancos y cian;
+    - bokeh: discos desenfocados, chicos en el núcleo y grandes en las orillas;
+    - barras de luz cercanas, muy desenfocadas, en las orillas.
+  El desenfoque depende de la "profundidad" ρ = r·g(θ): nítido a media distancia, borroso en el núcleo y en las
+  orillas, y el lado derecho más cercano (más borroso) que el izquierdo, como en el original.
+  Todo se dibuja por píxel en un shader. Coordenadas: px del cuadro de referencia, escalado por altura y centrado.
+  Loop determinista (window.seek): cada elemento vive exactamente un loop con su propia fase: nace, se aleja del
+  centro ln(zoom) en log-radio y se apaga; su estado depende de fract(t/DUR + fase), así que t = DUR es t = 0.
+  Parámetros: ?play · ?t=1 · ?dur=8 · ?seed=3 · ?dim=1 (intensidad) · ?x3 (vista aclarada como ref/*-x3.png)
+              ?zoom=1.45 (cuánto avanza por loop) · ?density=1 (cantidad de elementos) · ?blur=1 (desenfoque)
+              ?cx=900&cy=455 (punto de fuga en px de referencia)
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: #070826; overflow: hidden; }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+</style>
+<script type="importmap">{ "imports": { "three": "./node_modules/three/build/three.module.js" } }</script>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<script type="module">
+import * as THREE from 'three';
+THREE.ColorManagement.enabled = false;
+
+const Q = new URLSearchParams(location.search);
+const qn = (k, d) => (Q.has(k) ? Number(Q.get(k)) : d);
+const DUR = qn('dur', 8);
+const REF = { w: 1302, h: 478 };
+
+const canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, preserveDrawingBuffer: !Q.has('play') });
+renderer.setPixelRatio(Q.has('play') ? Math.min(2, devicePixelRatio) : 1);
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+
+const U = {
+  uT: { value: 0 }, uK: { value: 1 }, uRes: { value: new THREE.Vector2(1, 1) },
+  uDim: { value: qn('dim', 1) }, uSeed: { value: qn('seed', 3) }, uZ: { value: Math.log(Math.max(1.01, qn('zoom', 1.45))) },
+  uDensity: { value: qn('density', 1) }, uBlur: { value: qn('blur', 1) }, uX3: { value: Q.has('x3') ? 1 : 0 },
+  uC: { value: new THREE.Vector2(qn('cx', 900), qn('cy', 455)) }, uRefW: { value: REF.w },
+};
+const mat = new THREE.ShaderMaterial({
+  uniforms: U, depthTest: false, depthWrite: false,
+  vertexShader: `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: `
+    precision highp float;
+    uniform float uT, uK, uDim, uSeed, uZ, uDensity, uBlur, uX3, uRefW;
+    uniform vec2 uRes, uC;
+    const float PI = 3.14159265, TAU = 6.2831853;
+    const vec3 BG = vec3(7.0, 8.0, 38.0) / 255.0;
+    // colores aditivos (medidos: trazos violeta-azul, nodos cian, puntos lavanda casi blancos)
+    const vec3 VIO = vec3(0.30, 0.26, 0.80), BLU = vec3(0.14, 0.30, 0.90), CYA = vec3(0.08, 0.50, 0.85), LAV = vec3(0.62, 0.62, 0.95);
+
+    float hash(vec3 p) { p = fract(p * vec3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yxz + 33.33); return fract((p.x + p.y) * p.z); }
+    float H(vec2 c, float n) { return hash(vec3(c, n + uSeed * 17.0)); }
+
+    // ciclo de vida de un elemento: nace, avanza ln(zoom) en log-radio y se apaga, una vez por loop
+    float lifeS(float ph) { return fract(uT + ph); }
+    float lifeA(float s) { return smoothstep(0.0, 0.22, s) * (1.0 - smoothstep(0.72, 1.0, s)); }
+
+    // "profundidad" aparente: el lado derecho del túnel está más cerca de la cámara
+    float gDepth(float th) { return 1.0 + 1.1 * smoothstep(-0.1, 0.9, cos(th)) * smoothstep(-0.6, 0.2, sin(th) + 0.6); }
+    // radio de desenfoque en px: nítido a media distancia, borroso en el núcleo y en las orillas
+    float blurOf(float rho) {
+      return uBlur * (0.35 + 8.0 * (1.0 - smoothstep(150.0, 310.0, rho)) + 24.0 * smoothstep(400.0, 950.0, rho));
+    }
+    // trazo gaussiano de medio ancho w con desenfoque b (energía conservada)
+    float stroke(float d, float w, float b) { float s = max(w, 0.55 * b); return (w / s) * exp(-0.5 * d * d / (s * s)); }
+    // disco de radio R con desenfoque b (bokeh: borde suave y algo más claro)
+    float disc(float d, float R, float b) {
+      float e = max(0.6, 0.25 * b + 0.5);
+      return (1.0 - smoothstep(R - e, R + e, d)) * (0.8 + 0.2 * smoothstep(0.4 * R, R, d));
+    }
+    float angDiff(float a, float b) { return mod(a - b + PI, TAU) - PI; }
+
+    // distancia de (r,th) a un arco de radio R, centro angular ac y medio ancho angular hs
+    float arcDist(float r, float th, float R, float ac, float hs) {
+      float da = angDiff(th, ac);
+      if (abs(da) <= hs) return abs(r - R);
+      float ea = ac + sign(da) * hs;
+      return length(r * vec2(cos(th), sin(th)) - R * vec2(cos(ea), sin(ea)));
+    }
+    // distancia a un tramo radial en el ángulo a, de R1 a R2
+    float radDist(vec2 P, float a, float R1, float R2) {
+      vec2 d = vec2(cos(a), sin(a));
+      float t = clamp(dot(P, d), min(R1, R2), max(R1, R2));
+      return length(P - d * t);
+    }
+    float segDist(vec2 P, vec2 A, vec2 B) {
+      vec2 pa = P - A, ba = B - A; float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-4), 0.0, 1.0);
+      return length(pa - ba * h);
+    }
+    vec3 pick3(float h, vec3 a, vec3 b, vec3 c, float pa, float pb) { return h < pa ? a : h < pa + pb ? b : c; }
+
+    // ---------- capa 1: arcos concéntricos ----------
+    vec3 arcs(float u, float th, float r, float g) {
+      const float DU = 0.05, NC = 10.0; float DT = TAU / NC;
+      vec3 c = vec3(0.0);
+      float kc = floor(th / DT);
+      float k1 = floor((u - uZ - 0.02) / DU), k0 = floor((u + 0.02) / DU);
+      for (int i = 0; i < 10; i++) {
+        float kr = k1 + float(i); if (kr > k0) break;
+        for (int j = -1; j <= 1; j++) {
+          vec2 cell = vec2(kr, mod(kc + float(j), NC));
+          float u0 = (kr + H(cell, 1.0)) * DU, rb = exp(u0);
+          float pr = smoothstep(60.0, 130.0, rb) * (1.0 - 0.5 * smoothstep(500.0, 900.0, rb)) * (1.0 + 1.2 * (1.0 - smoothstep(190.0, 270.0, rb)));
+          if (H(cell, 2.0) > 0.26 * uDensity * pr) continue;
+          float s = lifeS(H(cell, 3.0)); float R = rb * exp(s * uZ);
+          if (abs(log(max(r, 1.0)) - log(R)) > 0.25) continue;
+          float ac = (cell.y + H(cell, 4.0)) * DT, hs = DT * (0.12 + 0.75 * H(cell, 5.0));
+          float rho = R * g, b = blurOf(rho);
+          float w = 0.45 * pow(rho / 350.0, 0.6);
+          float d = arcDist(r, th, R, ac, hs);
+          float v;
+          if (H(cell, 6.0) < 0.3) {                                  // arco punteado
+            float sp = 5.0 * pow(rho / 350.0, 0.6), along = angDiff(th, ac) * R;
+            float q = (fract(along / sp) - 0.5) * sp;
+            v = 1.3 * stroke(length(vec2(d, q)), w * 1.3, b);
+          } else {
+            v = stroke(d, w, b);
+            if (H(cell, 7.0) < 0.25) v += 0.7 * stroke(arcDist(r, th, R * (1.0 + 0.012 + 0.02 * H(cell, 8.0)), ac, hs * 0.8), w, b);
+          }
+          vec3 col = pick3(H(cell, 9.0), VIO, BLU, CYA, 0.5, 0.3);
+          if (H(cell, 11.0) < 0.12) col = LAV;
+          float br = (0.35 + 0.65 * H(cell, 10.0)) * lifeA(s);
+          c += col * v * br;
+        }
+      }
+      return c;
+    }
+
+    // ---------- capa 2: trazos de circuito en escalón ----------
+    vec3 circuits(float u, float th, float r, vec2 P, float g) {
+      const float DU = 0.11, NC = 18.0; float DT = TAU / NC;
+      vec3 c = vec3(0.0);
+      float kc = floor(th / DT);
+      float k1 = floor((u - uZ - 0.32) / DU), k0 = floor((u + 0.45) / DU);
+      for (int i = 0; i < 13; i++) {
+        float kr = k1 + float(i); if (kr > k0) break;
+        for (int j = -1; j <= 1; j++) {
+          vec2 cell = vec2(kr, mod(kc + float(j), NC));
+          float u0 = (kr + H(cell, 1.0)) * DU, rb = exp(u0);
+          float pr = smoothstep(280.0, 460.0, rb) * (0.35 + 0.65 * smoothstep(0.1, -0.6, cos((cell.y + 0.5) * DT)));
+          if (H(cell, 2.0) > 0.32 * uDensity * pr) continue;
+          float s = lifeS(H(cell, 3.0)), zf = exp(s * uZ);
+          bool radOnly = H(cell, 11.0) < 0.3;                         // 30 %: solo un tramo radial largo
+          float R1 = rb * zf, R2 = R1 * (1.0 + (H(cell, 4.0) < 0.5 ? -0.7 : 1.0) * (radOnly ? 0.15 + 0.2 * H(cell, 5.0) : 0.06 + 0.22 * H(cell, 5.0)));
+          float a0 = (cell.y + 0.15 * H(cell, 6.0)) * DT, a1 = a0 + DT * (0.1 + 0.4 * H(cell, 7.0));
+          float a2 = a1 + DT * (0.05 + 0.2 * H(cell, 8.0));
+          float rho = R1 * g, b = blurOf(rho);
+          float w = 0.9 * pow(rho / 350.0, 0.6);
+          float d = radDist(P, a1, R1, R2);
+          if (!radOnly) {
+            d = min(d, arcDist(r, th, R1, 0.5 * (a0 + a1), 0.5 * (a1 - a0)));
+            d = min(d, arcDist(r, th, R2, 0.5 * (a1 + a2), 0.5 * (a2 - a1)));
+          } else a2 = a1;
+          vec3 col = pick3(H(cell, 9.0), BLU, CYA, VIO, 0.5, 0.25);
+          float la = lifeA(s), br = (0.45 + 0.55 * H(cell, 10.0)) * la;
+          c += col * stroke(d, w, b) * br;
+          // nodo cian en la punta
+          vec2 N = R2 * vec2(cos(a2), sin(a2));
+          float nr = 1.4 * pow(rho / 350.0, 0.6);
+          c += CYA * 1.1 * la * stroke(length(P - N), nr, b);
+        }
+      }
+      return c;
+    }
+
+    // ---------- capa 3: polvo (puntos diminutos) ----------
+    vec3 dust(float u, float th, float r, float g, float layer) {
+      float DU = 0.035, NC = 150.0 + 60.0 * layer; float DT = TAU / NC;
+      vec3 c = vec3(0.0);
+      float kc = floor(th / DT);
+      float k1 = floor((u - uZ - 0.01) / DU), k0 = floor((u + 0.01) / DU);
+      for (int i = 0; i < 14; i++) {
+        float kr = k1 + float(i); if (kr > k0) break;
+        vec2 cell = vec2(kr, kc) + layer * 1000.0;
+        float u0 = (kr + H(cell, 1.0)) * DU, rb = exp(u0);
+        float pr = smoothstep(110.0, 220.0, rb) * (1.0 - 0.8 * smoothstep(450.0, 800.0, rb));
+        if (H(cell, 2.0) > 0.12 * uDensity * pr * (1.0 - 0.6 * smoothstep(1.2, 1.9, g))) continue;
+        float s = lifeS(H(cell, 3.0)); float R = rb * exp(s * uZ);
+        float a = (kc + 0.2 + 0.6 * H(cell, 4.0)) * DT;
+        vec2 D = vec2(r - R, angDiff(th, a) * r);
+        float rho = R * g, b = min(blurOf(rho), 3.0);
+        float w = (0.5 + 0.5 * H(cell, 5.0)) * pow(rho / 350.0, 0.5);
+        vec3 col = H(cell, 6.0) < 0.6 ? LAV : CYA;
+        c += col * stroke(length(D), w, b) * (0.5 + 0.8 * H(cell, 7.0)) * lifeA(s);
+      }
+      return c;
+    }
+
+    // ---------- capa 4: bokeh (discos desenfocados) ----------
+    vec3 bokeh(float u, float th, float r, vec2 P, float g) {
+      const float DU = 0.09, NC = 26.0; float DT = TAU / NC;
+      vec3 c = vec3(0.0);
+      float kc = floor(th / DT);
+      float k1 = floor((u - uZ - 0.12) / DU), k0 = floor((u + 0.08) / DU);
+      for (int i = 0; i < 9; i++) {
+        float kr = k1 + float(i); if (kr > k0) break;
+        for (int j = -1; j <= 1; j++) {
+          vec2 cell = vec2(kr, mod(kc + float(j), NC)) + 500.0;
+          float u0 = (kr + H(cell, 1.0)) * DU, rb = exp(u0);
+          // muchos en el núcleo (80–260 px) y en las orillas; pocos en la zona nítida
+          float pr = 0.9 * smoothstep(60.0, 110.0, rb) * (1.0 - smoothstep(220.0, 300.0, rb)) + 0.6 * smoothstep(380.0, 650.0, rb * gDepth((cell.y - 500.0 + 0.5) * DT)) + 0.05;
+          if (H(cell, 2.0) > 0.85 * uDensity * pr) continue;
+          float s = lifeS(H(cell, 3.0)); float R = rb * exp(s * uZ);
+          float a = (cell.y - 500.0 + 0.1 + 0.8 * H(cell, 4.0)) * DT;
+          vec2 B = R * vec2(cos(a), sin(a));
+          float ga = gDepth(a), rho = R * ga, b = blurOf(rho);
+          float rad = mix(0.5, 0.8, smoothstep(250.0, 450.0, rho)) * b + 1.3 + 2.5 * H(cell, 5.0) * pow(rho / 350.0, 0.6);
+          vec3 col = pick3(H(cell, 6.0), BLU, VIO, CYA, 0.45, 0.25);
+          if (H(cell, 7.0) < 0.06) col = LAV;
+          float energy = clamp(11.0 / rad, 0.45, 1.0) * (1.0 + 0.9 * smoothstep(1.3, 2.0, ga)) * (1.0 - 0.3 * (1.0 - smoothstep(200.0, 280.0, R)));                 // discos grandes más tenues
+          c += col * disc(length(P - B), rad, b) * energy * (0.35 + 0.65 * H(cell, 8.0)) * lifeA(s);
+        }
+      }
+      return c;
+    }
+
+    // ---------- capa 5: barras de luz cercanas (orillas) ----------
+    vec3 bars(float u, float th, float r, vec2 P) {
+      const float DU = 0.12, NC = 14.0; float DT = TAU / NC;
+      vec3 c = vec3(0.0);
+      float kc = floor(th / DT);
+      float k1 = floor((u - uZ - 0.6) / DU), k0 = floor((u + 0.3) / DU);
+      for (int i = 0; i < 14; i++) {
+        float kr = k1 + float(i); if (kr > k0) break;
+        for (int j = -1; j <= 1; j++) {
+          vec2 cell = vec2(kr, mod(kc + float(j), NC)) + 900.0;
+          float u0 = (kr + H(cell, 1.0)) * DU, rb = exp(u0);
+          if (rb < 380.0 || H(cell, 2.0) > 0.22 * uDensity) continue;
+          float s = lifeS(H(cell, 3.0)), zf = exp(s * uZ);
+          float a = (cell.y - 900.0 + H(cell, 4.0)) * DT;
+          // barra inclinada respecto del radio (paneles de la pared del túnel)
+          float tilt = (H(cell, 5.0) - 0.5) * 2.2, len = rb * (0.25 + 0.35 * H(cell, 6.0));
+          vec2 A = rb * zf * vec2(cos(a), sin(a));
+          vec2 dir = vec2(cos(a + PI * 0.5 + tilt), sin(a + PI * 0.5 + tilt));
+          vec2 B = A + dir * len * zf;
+          float rho = rb * zf * gDepth(a), b = blurOf(rho) + 6.0 + 0.012 * rho;
+          float w = 2.5 * pow(rho / 350.0, 0.7);
+          vec3 col = H(cell, 7.0) < 0.15 ? LAV : H(cell, 7.0) < 0.4 ? CYA : BLU;
+          c += col * stroke(segDist(P, A, B), w, b) * (0.4 + 0.6 * H(cell, 8.0)) * lifeA(s);
+        }
+      }
+      return c;
+    }
+
+    void main() {
+      vec2 fc = gl_FragCoord.xy;
+      // px de referencia (y hacia abajo), cuadro escalado por altura y centrado
+      vec2 q = vec2((fc.x - uRes.x * 0.5) / uK + uRefW * 0.5, (uRes.y - fc.y) / uK);
+      vec2 P = vec2(q.x - uC.x, uC.y - q.y);                       // desde el punto de fuga, y hacia arriba
+      float r = max(length(P), 0.5), th = atan(P.y, P.x), u = log(r);
+      float g = gDepth(th);
+      vec3 c = vec3(0.0);
+      // núcleo: anillo de luz desenfocado (pico en r ≈ 140) y agujero oscuro
+      float rho = r * g;
+      float glow = exp(-pow((r - 150.0) / 80.0, 2.0));
+      float rim = exp(-pow((r - 205.0) / 22.0, 2.0)) * (0.55 + 0.45 * cos(th - 2.6));
+      c += BLU * 0.05 * glow + VIO * 0.025 * glow + (VIO * 0.5 + BLU * 0.5) * 0.2 * rim;
+      // bruma general: más clara alrededor del túnel, más oscura en las esquinas de la izquierda
+      float haze = exp(-pow(r / 650.0, 2.0)) * (0.7 + 0.3 * smoothstep(1.0, 2.0, g));
+      c += BLU * 0.015 * haze;
+      // halo cercano del lado derecho (pared del túnel fuera de foco)
+      c += BLU * 0.11 * smoothstep(1.3, 2.1, g) * smoothstep(240.0, 450.0, r);
+      c += arcs(u, th, r, g) * 1.0;
+      c += circuits(u, th, r, P, g) * 1.3;
+      c += dust(u, th, r, g, 0.0) * 0.7 + dust(u, th, r, g, 1.0) * 0.5;
+      c += bokeh(u, th, r, P, g) * 0.45;
+      c += bars(u, th, r, P) * 1.6;
+      c *= smoothstep(35.0, 95.0, r);                              // agujero central oscuro
+      c *= 1.05 / (1.0 + 0.6 * max(c.r, max(c.g, c.b)));           // compresión suave de los picos (máximo como el original)
+      vec3 col = BG + c * uDim;
+      if (uX3 > 0.5) col = clamp(vec3(col.r * 3.0, col.g * 3.0, (col.b - 30.0 / 255.0) * 2.5 + 30.0 / 255.0), 0.0, 1.0);
+      col += (fract(sin(dot(fc, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+});
+const scene = new THREE.Scene(), cam = new THREE.Camera();
+const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat); quad.frustumCulled = false; scene.add(quad);
+
+function seek(sec) {
+  U.uT.value = ((((sec % DUR) + DUR) % DUR)) / DUR;
+  renderer.render(scene, cam);
+}
+function resize() {
+  renderer.setSize(innerWidth, innerHeight, false);
+  const buf = renderer.getDrawingBufferSize(new THREE.Vector2());
+  U.uRes.value.copy(buf); U.uK.value = buf.y / REF.h;     // escalado por altura y centrado
+}
+
+resize();
+let lastT = qn('t', 0);
+addEventListener('resize', () => { resize(); seek(lastT); });
+window.DUR = DUR;
+window.seek = (s) => { lastT = s; seek(s); };
+window.stats = { shader: true, zoom: Math.exp(U.uZ.value), center: [U.uC.value.x, U.uC.value.y] };
+window.seek(lastT);
+if (Q.has('play')) {
+  const t0 = performance.now() - lastT * 1000;
+  const loop = (now) => { window.seek(((now - t0) / 1000) % DUR); requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>

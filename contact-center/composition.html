@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Contact Center Loop</title>
+<!--
+  Réplica del banner "Contact Center" (ref/: cuadros del video original de 8 s, 1306×478).
+  Un piso en perspectiva (dos puntos de fuga) con ~60 pistas en L anidadas: cada pista viene desde la derecha
+  (brazo lateral, hacia la cámara), dobla en su esquina y se aleja hacia arriba a la derecha (brazo de profundidad).
+  Las esquinas quedan en la diagonal del piso, de (277, 395) a la esquina superior derecha del cuadro.
+  Sobre cada pista corren trazos de luz azul, azul cian y violeta: entran por la derecha, doblan la esquina y se pierden al fondo.
+  Todo se dibuja por píxel en un shader: cada píxel se lleva al piso con la homografía medida en el original
+  (puntos de fuga (-2420, -191) lateral y (1393, -521) de profundidad), así el grosor y la velocidad siguen la perspectiva.
+  Desenfoque por profundidad: lo cercano (abajo) y lo lejano (arriba a la derecha) se ablandan; el foco está en las esquinas.
+  Coordenadas: px del cuadro de referencia (x a la derecha, y hacia abajo). El cuadro se escala por altura y se centra.
+  Loop: el original es de ida y vuelta (4 s hacia adelante y los mismos cuadros al revés); la réplica hace lo mismo
+  con τ = min(t, DUR − t). Con ?pingpong=0 avanza siempre: cada trazo recorre un número entero de vueltas de su pista por loop.
+  Parámetros: ?play · ?t=2 · ?dur=8 · ?seed=7 · ?dim=1 (intensidad) · ?dash=1 (cantidad de trazos)
+              ?speed=1 · ?dof=1 (desenfoque) · ?base=1 (pistas tenues) · ?glow=1 (reflejo) · ?pingpong=1
+              ?width=1 (grosor) · ?haze=1 (bruma del piso) · ?roff=10 (px del reflejo) · ?halo=0.34
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: #070922; overflow: hidden; }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+</style>
+<script type="importmap">{ "imports": { "three": "./node_modules/three/build/three.module.js" } }</script>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<script type="module">
+import * as THREE from 'three';
+THREE.ColorManagement.enabled = false;
+
+const Q = new URLSearchParams(location.search);
+const qn = (k, d) => (Q.has(k) ? Number(Q.get(k)) : d);
+const DUR = qn('dur', 8);
+const REF = { w: 1306, h: 478 };
+const SEED = qn('seed', 7), DIM = qn('dim', 1), PINGPONG = qn('pingpong', 1) !== 0;
+
+function mulberry32(a) {
+  return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+const rnd = mulberry32(SEED);
+const range = (a, b) => a + (b - a) * rnd();
+
+// ---------- Homografía piso -> imagen (medida en el original) ----------
+// Columnas: s1·(VPl, 1), s2·(VPd, 1), (O, 1). O = esquina de la pista exterior; (1, 1) cae en (1120, 225).
+const VPL = [-2420, -191], VPD = [1393, -521], O = [277, 395];
+const S1 = -0.211468, S2 = 0.345805;
+const Hm = new THREE.Matrix3().set(
+  S1 * VPL[0], S2 * VPD[0], O[0],
+  S1 * VPL[1], S2 * VPD[1], O[1],
+  S1, S2, 1);
+const Hinv = Hm.clone().invert();
+
+// ---------- Pistas y trazos ----------
+// Pistas: esquina en (a, b) ≈ (c, c), con c de 0 a 1.7 y separación al azar (medida: 0.01–0.04, media 0.026).
+const TR = [];
+for (let c = 0; c < 1.75; c += range(0.013, 0.038)) TR.push([c + range(-0.006, 0.006), c + range(-0.006, 0.006), range(0.6, 1.2), 0]);
+// Recorrido de un trazo: s = −(u − a) en el brazo lateral, s = v − b en el de profundidad; s ∈ [SMIN, SMIN + RANGE).
+const SMIN = -2.4, RANGE = 6.0;
+const KD = 4;                                             // trazos por pista
+const NDASH = Math.round(KD * qn('dash', 1));
+const DS = [];
+for (let i = 0; i < TR.length; i++) {
+  for (let k = 0; k < KD; k++) {
+    const on = k < NDASH ? 1 : 0;
+    // velocidad: entera en vueltas por 8 s (0.75 a 3 unidades/s; medido 0.7–3.9)
+    const laps = 1 + Math.floor(rnd() * 4);
+    const h = rnd();
+    const col = h < 0.5 ? 0 : h < 0.72 ? 1 : 2;          // azul, azul cian, violeta
+    DS.push([rnd() * RANGE, on ? range(0.1, 0.6) : 0, laps * RANGE / DUR * qn('speed', 1), col]);
+  }
+}
+
+const canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, preserveDrawingBuffer: !Q.has('play') });
+renderer.setPixelRatio(Q.has('play') ? Math.min(2, devicePixelRatio) : 1);
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+const scene = new THREE.Scene();
+const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -1, 1);
+
+const NT = TR.length, ND = DS.length;
+const ROFF = qn('roff', 10).toFixed(2), HALO = qn('halo', 0.34).toFixed(3);   // reflejo: desplazamiento (px) e intensidad
+const U = {
+  uT: { value: 0 }, uK: { value: 1 }, uRes: { value: new THREE.Vector2(1, 1) }, uDim: { value: DIM },
+  uHi: { value: Hinv }, uTr: { value: TR.map((t) => new THREE.Vector4(...t)) }, uDs: { value: DS.map((d) => new THREE.Vector4(...d)) },
+  uDof: { value: qn('dof', 1) }, uBase: { value: qn('base', 1) }, uGlow: { value: qn('glow', 1) }, uWid: { value: 0.0055 * qn('width', 1) }, uHaze: { value: qn('haze', 1) },
+};
+const mat = new THREE.ShaderMaterial({
+  uniforms: U, depthTest: false, depthWrite: false,
+  vertexShader: `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: `
+    uniform float uT, uK, uDim, uDof, uBase, uGlow, uWid, uHaze;
+    uniform vec2 uRes;
+    uniform mat3 uHi;
+    uniform vec4 uTr[${NT}];
+    uniform vec4 uDs[${ND}];
+    const vec3 BG = vec3(7.0, 9.0, 34.0) / 255.0;
+    const float SMIN = ${SMIN.toFixed(3)}, RANGE = ${RANGE.toFixed(3)};
+
+    vec3 floorOf(vec2 p) { vec3 q = uHi * vec3(p, 1.0); return vec3(q.xy / q.z, 1.0 / q.z); }   // (u, v, w)
+
+    vec3 dashCol(float c) {
+      return c < 0.5 ? vec3(0.055, 0.065, 0.70) : c < 1.5 ? vec3(0.035, 0.21, 0.72) : vec3(0.26, 0.045, 0.72);
+    }
+
+    // luz de una pista en la coordenada de recorrido s (trazos que corren) más la pista tenue
+    vec3 trackLight(int i, float s, float coreA, float haloA, float soft) {
+      vec3 L = vec3(0.0);
+      for (int k = 0; k < ${KD}; k++) {
+        vec4 d = uDs[i * ${KD} + k];
+        if (d.y <= 0.0) continue;
+        float head = SMIN + mod(d.x + d.z * uT, RANGE);
+        float ds = mod(head - s, RANGE);                     // distancia detrás de la cabeza
+        float ds2 = ds > RANGE * 0.5 ? ds - RANGE : ds;
+        float on = smoothstep(-soft, 0.015 + soft, ds2) * (1.0 - smoothstep(d.y * 0.7 - soft, d.y + soft, ds2));
+        L += dashCol(d.w) * on;
+      }
+      return L * (coreA + haloA) + vec3(0.008, 0.01, 0.055) * uBase * uTr[i].z * coreA;
+    }
+
+    void main() {
+      vec2 px = gl_FragCoord.xy;
+      vec2 p = vec2((px.x - uRes.x * 0.5) / uK + ${(REF.w / 2).toFixed(1)}, (uRes.y - px.y) / uK);
+      vec3 f = floorOf(p);
+      vec3 fx = floorOf(p + vec2(1.0, 0.0)), fy = floorOf(p + vec2(0.0, 1.0));
+      vec2 gu = vec2(fx.x - f.x, fy.x - f.x), gv = vec2(fx.y - f.y, fy.y - f.y);
+      float pu = 1.0 / max(length(gu), 1e-6), pv = 1.0 / max(length(gv), 1e-6);   // px por unidad del piso
+      float u = f.x, v = f.y, w = f.z;
+      // desenfoque por profundidad: foco en w ≈ 1.05 (esquinas centrales)
+      float lw = log(max(w, 0.05) / 1.05);
+      float sig = 0.8 + uDof * (lw < 0.0 ? 12.0 * -lw : 2.2 * lw);
+      // copia blanda desplazada hacia abajo (reflejo en el piso brillante): se evalúa el punto ROFF px más arriba
+      vec3 f2 = floorOf(p - vec2(0.0, ${ROFF}));
+      float hk = clamp((1.35 - w) * 2.2, 0.3, 1.0);           // el reflejo pesa más cerca de la cámara
+      vec3 col = vec3(0.0);
+      if (w > 0.0) {
+        for (int i = 0; i < ${NT}; i++) {
+          vec4 t = uTr[i];
+          float a = t.x, b = t.y;
+          // brazo lateral: v = b, u >= a
+          {
+            float hw = uWid * pv * 0.5;
+            float sg = sqrt(hw * hw * 0.5 + sig * sig);
+            float dpx = abs(v - b) * pv, dpx2 = abs(f2.y - b) * pv;
+            float sh = sg * 1.6 + 3.5;
+            if (min(dpx, dpx2) < sh * 3.0 && max(u, f2.x) > a - 0.004) {
+              float amp = min(1.0, (hw + 1.0) / sg) * 0.9;
+              float core = amp * exp(-0.5 * dpx * dpx / (sg * sg)) * smoothstep(a - 0.004, a + 0.002, u);
+              float halo = uGlow * hk * ${HALO} * exp(-0.5 * dpx2 * dpx2 / (sh * sh)) * smoothstep(a - 0.004, a + 0.002, f2.x);
+              col += trackLight(i, -(u - a), core, 0.0, 0.0) + trackLight(i, -(f2.x - a), 0.0, halo, sh / pu);
+            }
+          }
+          // brazo de profundidad: u = a, v >= b
+          {
+            float hw = uWid * pu * 0.5;
+            float sg = sqrt(hw * hw * 0.5 + sig * sig);
+            float dpx = abs(u - a) * pu, dpx2 = abs(f2.x - a) * pu;
+            float sh = sg * 1.6 + 3.5;
+            if (min(dpx, dpx2) < sh * 3.0 && max(v, f2.y) > b - 0.004) {
+              float amp = min(1.0, (hw + 1.0) / sg) * 0.9;
+              float core = amp * exp(-0.5 * dpx * dpx / (sg * sg)) * smoothstep(b - 0.004, b + 0.002, v);
+              float halo = uGlow * hk * ${HALO} * exp(-0.5 * dpx2 * dpx2 / (sh * sh)) * smoothstep(b - 0.004, b + 0.002, f2.y);
+              col += trackLight(i, v - b, core, 0.0, 0.0) + trackLight(i, f2.y - b, 0.0, halo, sh / pv);
+            }
+          }
+        }
+      }
+      // bruma del piso: entre las pistas el piso brilla apenas, más al fondo (donde las pistas se juntan)
+      float inside = smoothstep(-0.004, 0.03, u) * smoothstep(-0.004, 0.03, v) * step(0.0, w);
+      col += vec3(0.004, 0.012, 0.05) * uHaze * inside * (0.3 + 1.0 * smoothstep(1.0, 1.8, w));
+      col *= mix(0.8, 1.35, smoothstep(0.85, 1.6, w));          // medido: lo cercano más tenue, el fondo más lleno
+      col *= uDim * vec3(0.98, 0.98, 1.25);
+      // compresión suave hacia el máximo medido (B ≈ 165)
+      vec3 MAXC = vec3(0.30, 0.32, 0.56);
+      col = BG + MAXC * (1.0 - exp(-col / MAXC));
+      col += (fract(sin(dot(px, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+});
+const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat); quad.frustumCulled = false; scene.add(quad);
+
+function seek(sec) {
+  const T = (((sec % DUR) + DUR) % DUR);
+  // ida y vuelta: τ = min(t, DUR − t) (en t = DUR vuelve a τ = 0)
+  U.uT.value = PINGPONG ? Math.min(T, DUR - T) : T;
+  renderer.render(scene, camera);
+}
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false);
+  const buf = renderer.getDrawingBufferSize(new THREE.Vector2());
+  U.uRes.value.copy(buf); U.uK.value = buf.y / REF.h;
+}
+
+resize();
+let lastT = qn('t', 0);
+addEventListener('resize', () => { resize(); seek(lastT); });
+window.DUR = DUR;
+window.seek = (s) => { lastT = s; seek(s); };
+window.stats = { tracks: NT, dashes: ND, pingpong: PINGPONG };
+window.seek(lastT);
+if (Q.has('play')) {
+  const t0 = performance.now() - lastT * 1000;
+  const loop = (now) => { window.seek(((now - t0) / 1000) % DUR); requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>

@@ -183,10 +183,45 @@
     },
     {
       "id": "brain-loop",
-      "title": "The Stratis QA AI Methodology (cerebro)",
-      "original": null,
-      "project": "brain-loop",
-      "note": "Hecho a partir de una imagen de referencia; su video no está en la carpeta"
+      "title": "The Stratis QA AI Methodology",
+      "original": "Banner The Stratis QA AI Methodology.mp4",
+      "project": "brain-loop"
+    },
+    {
+      "id": "product-design",
+      "title": "Product Design",
+      "original": "Banner Product Design.mp4",
+      "project": "product-design"
+    },
+    {
+      "id": "product-design-methodology",
+      "title": "Product Design Methodology",
+      "original": "Banner Product Design Methodology.mp4",
+      "project": "product-design-methodology"
+    },
+    {
+      "id": "services",
+      "title": "Services",
+      "original": "Banner Services.mp4",
+      "project": "services"
+    },
+    {
+      "id": "who-we-are-where-we-operate-and-how-we-deliver",
+      "title": "Who We Are, Where We Operate, And How We Deliver",
+      "original": "Banner Who We Are, Where We Operate, And How We Deliver.mp4",
+      "project": "who-we-are-where-we-operate-and-how-we-deliver"
+    },
+    {
+      "id": "contact-center",
+      "title": "Contact Center",
+      "original": "Banner Contact Center.mp4",
+      "project": "contact-center"
+    },
+    {
+      "id": "tech-support",
+      "title": "Tech Support",
+      "original": "Banner Tech Support.mp4",
+      "project": "tech-support"
     }
   ]
 }

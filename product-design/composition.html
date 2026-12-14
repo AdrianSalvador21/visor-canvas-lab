@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Circuit Bokeh Loop</title>
+<!--
+  Réplica del banner "Product Design" (ref/: cuadros del video original de 8 s, 1302×478).
+  Túnel de circuitos visto con profundidad de campo: arcos concéntricos y trazos radiales con quiebres en ángulo recto,
+  nodos y puntos de luz azules y algunos naranjas, todo alrededor de un centro fuera de cuadro abajo a la izquierda
+  (≈ 50, 690). La zona alrededor de x ≈ 450 está enfocada; el borde izquierdo se suaviza y a la derecha todo se vuelve bokeh y estelas.
+  La cámara avanza: el patrón se agranda y gira despacio alrededor del centro (zoom ×1.53 y −13.8° por loop, medidos).
+  A mitad del loop (≈4 s) el foco se pierde un momento en todo el cuadro, como en el original.
+  Todo se dibuja por píxel en un shader, en coordenadas log-polares (u = ln r, θ): ahí un zoom con giro es un simple
+  desplazamiento, y los arcos y radios del circuito son las líneas de una rejilla.
+  Coordenadas: px del cuadro de referencia (x a la derecha, y hacia abajo). El cuadro se escala por altura y se centra.
+  Loop determinista (window.seek): en un loop el patrón se desplaza exactamente un vector de su red de periodicidad
+  (NU celdas en u y M celdas en θ), así que t = DUR es idéntico a t = 0.
+  Parámetros: ?play · ?t=2 · ?dur=8 · ?seed=7 · ?dim=1 (intensidad) · ?x3 (vista aclarada como ref/*-x3.png)
+              ?density=1 (cantidad de trazos y puntos) · ?bokeh=1 (cantidad de bokeh) · ?blur=1 (desenfoque)
+              ?focus=450 (x del centro de la zona enfocada, px) · ?pull=1 (pérdida de foco a mitad del loop; 0 = sin ella)
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: #070923; overflow: hidden; }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+</style>
+<script type="importmap">{ "imports": { "three": "./node_modules/three/build/three.module.js" } }</script>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<script type="module">
+import * as THREE from 'three';
+THREE.ColorManagement.enabled = false;                    // los colores se usan tal cual (sRGB), sin conversión a lineal
+
+const Q = new URLSearchParams(location.search);
+const qn = (k, d) => (Q.has(k) ? Number(Q.get(k)) : d);
+const DUR = qn('dur', 8);
+const REF = { w: 1302, h: 478 };
+
+// ---------- Movimiento medido (flujo entre cuadros del original, ajuste de zoom + giro + centro) ----------
+// Zoom ln 0.0266 y giro −0.0150 rad cada 0.5 s, alrededor de (≈50, ≈690): por loop ln(zoom) = 0.426 y giro = −0.24 rad.
+const NU = 5, M = 3;                                      // celdas de la red por loop: NU en u, M en θ
+const PU = 0.426, PTH = -0.24;                            // desplazamiento por loop en (u, θ)
+const DU = PU / NU, DTH = Math.abs(PTH) / M;              // celda: 0.085 en u, 0.08 rad en θ (casi cuadrada)
+
+const canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, preserveDrawingBuffer: !Q.has('play') });
+renderer.setPixelRatio(Q.has('play') ? Math.min(2, devicePixelRatio) : 1);
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+const scene = new THREE.Scene();
+const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -1, 1);
+
+const U = {
+  uT: { value: 0 }, uK: { value: 1 }, uRes: { value: new THREE.Vector2(1, 1) },
+  uDim: { value: qn('dim', 1) }, uSeed: { value: qn('seed', 7) }, uX3: { value: Q.has('x3') ? 1 : 0 },
+  uDens: { value: qn('density', 1) }, uBokeh: { value: qn('bokeh', 1) }, uBlur: { value: qn('blur', 1) },
+  uFocus: { value: qn('focus', 450) }, uPull: { value: qn('pull', 1) },
+};
+const mat = new THREE.ShaderMaterial({
+  uniforms: U, depthTest: false, depthWrite: false,
+  vertexShader: `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: `
+    uniform float uT, uK, uDim, uSeed, uX3, uDens, uBokeh, uBlur, uFocus, uPull;
+    uniform vec2 uRes;
+    const float DUR = ${DUR.toFixed(4)}, NU = ${NU.toFixed(1)}, M = ${M.toFixed(1)};
+    const float PU = ${PU.toFixed(4)}, PTH = ${PTH.toFixed(4)}, DU = ${DU.toFixed(6)}, DTH = ${DTH.toFixed(6)};
+    const vec2 C = vec2(50.0, 690.0);
+    const vec3 BG = vec3(7.0, 9.0, 35.0) / 255.0;
+    const vec3 TOP = vec3(0.40, 0.40, 0.42);              // techo de la curva de compresión (el original no pasa de luma ≈ 97)
+    const vec3 BLUE = vec3(0.20, 0.34, 0.66), ICE = vec3(0.42, 0.50, 0.72), ORANGE = vec3(0.70, 0.30, 0.16);
+
+    float hash(vec3 p) { p = fract(p * vec3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yxz + 33.33); return fract((p.x + p.y) * p.z); }
+
+    // Celda canónica: el patrón no cambia con (a, b) -> (a - nu, b + m), el desplazamiento de un loop.
+    vec2 canon(vec2 c, float nu, float m) { float n = floor(c.x / nu); return vec2(c.x - n * nu, c.y + n * m); }
+
+    vec3 tint(float h) { return h < 0.24 ? ORANGE : (h < 0.42 ? ICE : BLUE); }      // puntos
+    vec3 tintL(float h) { return h < 0.13 ? ORANGE : (h < 0.45 ? ICE : BLUE); }     // trazos: menos naranja
+
+    // Una capa del circuito. ab: coordenadas de celda; sa, sb: px por celda en radio y en arco; coc: desenfoque (px).
+    vec3 layer(vec2 ab, float sa, float sb, float coc, float nu, float m, float L, float pArc, float pRad, float pDot, float lineGain, float dotGain) {
+      vec3 E = vec3(0.0);
+      vec2 base = floor(ab);
+      float w0 = 0.55;                                      // medio ancho de un trazo nítido (px)
+      float sig = sqrt(w0 * w0 + coc * coc);
+      float lk = pow(w0 / sig, 0.95);                        // desenfocado se ensancha y baja, sin perderse (estelas)
+      for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+        vec2 c = base + vec2(float(i), float(j));
+        vec2 k = canon(c, nu, m);
+        // arco (a = c.x constante, b de c.y a c.y + 1): tramos en corridas de 1-3 celdas con huecos
+        float run = 1.0 + floor(hash(vec3(k.x, L, uSeed)) * 3.0);
+        float rk = floor((k.y + hash(vec3(k.x, L + 1.0, uSeed)) * 7.0) / run);
+        if (hash(vec3(k.x, rk, L + 2.0 + uSeed)) < pArc * uDens && hash(vec3(k, L + 3.0 + uSeed)) < 0.88) {
+          float da = (ab.x - c.x) * sa;
+          float db = max(0.0, max(c.y - ab.y, ab.y - c.y - 1.0)) * sb;
+          float d2 = da * da + db * db;
+          float hb = hash(vec3(k.x, rk, L + 4.0 + uSeed));
+          E += tintL(hash(vec3(k.x, rk, L + 5.0 + uSeed))) * (0.35 + 0.65 * hb) * exp(-0.5 * d2 / (sig * sig)) * lk * lineGain;
+        }
+        // radio (b = c.y constante, a de c.x a c.x + 1)
+        float rr = floor((k.x + hash(vec3(k.y, L + 6.0, uSeed)) * 5.0) / 2.0);
+        if (hash(vec3(rr, k.y, L + 7.0 + uSeed)) < pRad * uDens && hash(vec3(k, L + 8.0 + uSeed)) < 0.8) {
+          float db = (ab.y - c.y) * sb;
+          float da = max(0.0, max(c.x - ab.x, ab.x - c.x - 1.0)) * sa;
+          float d2 = da * da + db * db;
+          float hb = hash(vec3(rr, k.y, L + 9.0 + uSeed));
+          E += tintL(hash(vec3(rr, k.y, L + 10.0 + uSeed))) * (0.3 + 0.7 * hb) * exp(-0.5 * d2 / (sig * sig)) * lk * lineGain;
+        }
+        // diagonal (en log-polar es una espiral suave: se ve como un trazo oblicuo)
+        float hg = hash(vec3(k, L + 17.0 + uSeed));
+        if (hg < pRad * 0.22 * uDens) {
+          vec2 a0 = hg < pRad * 0.11 ? c : c + vec2(0.0, 1.0), a1 = hg < pRad * 0.11 ? c + vec2(1.0) : c + vec2(1.0, 0.0);
+          vec2 pa = (ab - a0) * vec2(sa, sb), ba = (a1 - a0) * vec2(sa, sb);
+          float d2 = dot(pa - ba * clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0), pa - ba * clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0));
+          E += tintL(hash(vec3(k, L + 18.0 + uSeed))) * (0.3 + 0.6 * hash(vec3(k, L + 19.0 + uSeed))) * exp(-0.5 * d2 / (sig * sig)) * lk * lineGain;
+        }
+        // punto de luz: nodo en la esquina o suelto dentro de la celda; desenfocado se vuelve un disco (bokeh)
+        float hd = hash(vec3(k, L + 11.0 + uSeed));
+        if (hd < pDot * uDens) {
+          vec2 q = hd < pDot * 0.35 ? c : c + vec2(hash(vec3(k, L + 12.0 + uSeed)), hash(vec3(k, L + 13.0 + uSeed)));
+          vec2 dd = (ab - q) * vec2(sa, sb);
+          float d = length(dd);
+          float hs = hash(vec3(k, L + 14.0 + uSeed));
+          float r0 = 0.8 + 1.6 * hs * hs + (L < 1.0 && hs > 0.88 ? 2.2 : 0.0);   // algunos puntos grandes y claros                     // radio nítido (px)
+          float cd = coc * (0.55 + 0.9 * hash(vec3(k, L + 20.0 + uSeed))) * (L < 1.0 && hs > 0.93 ? 1.8 : 1.0);   // cada punto a su propia profundidad; unos pocos, muy cerca
+          cd = min(cd, 0.95 * min(sa, sb));                 // el disco cabe en la vecindad de 3×3 celdas
+          float R = sqrt(r0 * r0 + cd * cd);
+          bool src = L > 100.0 || (L < 1.0 && hs > 0.62);                                // los más grandes son fuentes fuertes: quedan como bokeh visible
+          float disc = 1.0 - smoothstep(R - 0.6 - 0.22 * cd, R + 0.6 + 0.08 * cd, d);   // borde suave, más cuanto más desenfocado
+          float amp = (src ? uBokeh * 1.5 * pow(r0 / R, 0.35) : pow(r0 / R, 0.9)) * (0.4 + 0.6 * hash(vec3(k, L + 15.0 + uSeed)));
+          E += tint(hash(vec3(k, L + 16.0 + uSeed)) * (src ? 0.75 : 0.9)) * disc * amp * dotGain;
+        }
+      }
+      return E;
+    }
+
+    // Manchas de densidad (zonas llenas y huecos oscuros): ruido de valor en una red gruesa (2 celdas en u, 1 en θ por loop).
+    float density(vec2 g) {
+      vec2 i = floor(g), f = g - i; f = f * f * (3.0 - 2.0 * f);
+      float v00 = hash(vec3(canon(i, 2.0, 1.0), 90.0 + uSeed)), v10 = hash(vec3(canon(i + vec2(1, 0), 2.0, 1.0), 90.0 + uSeed));
+      float v01 = hash(vec3(canon(i + vec2(0, 1), 2.0, 1.0), 90.0 + uSeed)), v11 = hash(vec3(canon(i + vec2(1, 1), 2.0, 1.0), 90.0 + uSeed));
+      return mix(mix(v00, v10, f.x), mix(v01, v11, f.x), f.y);
+    }
+
+    void main() {
+      vec2 px = gl_FragCoord.xy;
+      // px del cuadro de referencia (y hacia abajo), escalado por altura y centrado
+      vec2 p = vec2((px.x - uRes.x * 0.5) / uK + ${(REF.w / 2).toFixed(1)}, (uRes.y - px.y) / uK);
+      float T = mod(uT, DUR);
+      vec2 d = p - C;
+      float r = max(length(d), 1.0);
+      float u = log(r), th = atan(d.y, d.x);
+      // coordenadas que viajan con el patrón: un loop las corre (PU, PTH), un vector exacto de la red
+      float Uc = u - PU * (T / DUR), Tc = th - PTH * (T / DUR);
+
+      // desenfoque: foco en radio exp(uFocus); mucho más hacia afuera (cerca de la cámara) que hacia el centro
+      // zona enfocada medida en el original (nitidez por bloques): elipse alrededor de (uFocus, 330), más ancha
+      // hacia la derecha; a la izquierda el borde también se desenfoca, a la derecha todo termina en bokeh
+      vec2 fd = p - vec2(uFocus, 330.0);
+      float q = length(vec2(fd.x / (fd.x > 0.0 ? 330.0 : 560.0), fd.y / 460.0));
+      float x = (p.x - uFocus) / 330.0 - 0.6;               // > 0: zona de bokeh (a la derecha)
+      float coc = 8.0 * pow(q, 1.5);
+      float pe = uPull * exp(-pow((T - 4.0) / 0.5, 2.0));  // hacia los 4 s se pierde el foco y baja el contraste (medido: p99 64 -> 37)
+      coc = sqrt(coc * coc + 12.0 * pe * pe + 0.15) * uBlur;
+
+      vec3 E = vec3(0.0);
+      float dm = density(vec2(Uc / (PU / 2.0), Tc / abs(PTH)));
+      dm = 0.3 + 1.2 * smoothstep(0.25, 0.85, dm);
+      // capa principal: celdas de DU × DTH
+      float sa = r * DU, sb = r * DTH;
+      E += layer(vec2(Uc / DU, Tc / DTH), sa, sb, min(coc, 1.1 * min(sa, sb)), NU, M, 0.0, 0.46, 0.44, 0.6, 2.6, 2.4);
+      // capa fina (celdas de la mitad): más tenue, da la trama densa del circuito
+      float fine = 1.0 - smoothstep(0.6, 1.2, coc / (0.5 * min(sa, sb)));
+      E += layer(vec2(Uc / (0.5 * DU), Tc / (0.5 * DTH)), 0.5 * sa, 0.5 * sb, min(coc, 0.55 * min(sa, sb)), 2.0 * NU, 2.0 * M, 40.0, 0.40, 0.32, 0.3, 1.3, 1.3)
+           * fine;
+      // bruma: la luz desenfocada que se suma en las zonas de bokeh
+      // polvo: puntos sueltos en una red cuatro veces más fina (solo puntos)
+      float fine4 = 1.0 - smoothstep(0.6, 1.2, coc / (0.25 * min(sa, sb)));
+      E += layer(vec2(Uc / (0.25 * DU), Tc / (0.25 * DTH)), 0.25 * sa, 0.25 * sb, min(coc, 0.3 * min(sa, sb)), 4.0 * NU, 4.0 * M, 80.0, 0.0, 0.0, 0.16, 0.0, 0.5)
+           * fine4;
+      // cerca del centro las celdas se achican: se compensa para que la esquina de abajo a la izquierda no se sature
+      E *= mix(0.4, 1.0, smoothstep(220.0, 560.0, r));
+      // bokeh: fuentes de luz sueltas en una red del doble de fina; nítidas son puntos, desenfocadas son discos
+      E += layer(vec2(Uc / (0.5 * DU), Tc / (0.5 * DTH)) + vec2(0.5), 0.5 * sa, 0.5 * sb, min(coc, 0.6 * min(sa, sb)), 2.0 * NU, 2.0 * M, 120.0, 0.0, 0.0, 0.11 * uBokeh, 0.0, 0.8)
+           * smoothstep(-0.1, 0.25, x);
+      E *= dm * (1.0 - 0.42 * pe);
+
+      vec3 col = BG + TOP * (1.0 - exp(-E * uDim / TOP));
+      if (uX3 > 0.5) col = vec3(min(1.0, col.r * 3.0), min(1.0, col.g * 3.0), clamp((col.b * 255.0 - 30.0) * 2.5 + 30.0, 0.0, 255.0) / 255.0);
+      col += (fract(sin(dot(px, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;   // tramado
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+});
+const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat); quad.frustumCulled = false; scene.add(quad);
+
+function seek(sec) {
+  U.uT.value = ((sec % DUR) + DUR) % DUR;
+  renderer.render(scene, camera);
+}
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false);
+  const buf = renderer.getDrawingBufferSize(new THREE.Vector2());
+  U.uRes.value.copy(buf); U.uK.value = buf.y / REF.h;     // se escala por altura; en pantallas más angostas se recortan los lados
+}
+
+resize();
+let lastT = qn('t', 0);
+addEventListener('resize', () => { resize(); seek(lastT); });
+window.DUR = DUR;
+window.seek = (s) => { lastT = s; seek(s); };
+window.stats = { nu: NU, m: M, zoomPerLoop: +Math.exp(PU).toFixed(3), turnDeg: +(PTH * 180 / Math.PI).toFixed(1) };
+window.seek(lastT);
+if (Q.has('play')) {
+  const t0 = performance.now() - lastT * 1000;
+  const loop = (now) => { window.seek(((now - t0) / 1000) % DUR); requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>

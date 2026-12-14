@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Product Design Methodology</title>
+<!--
+  Réplica del banner "Product Design Methodology" (ref/: cuadros del video original de 8 s, 1302×478, 30 fps).
+  Un portal circular (centro (648, 240), radio del borde 404 px: se sale del cuadro por arriba y por abajo) con:
+  - un anillo de humo azul lavanda alrededor del borde, con chispas eléctricas a media altura;
+  - una oleada de anillos que salen del borde hacia afuera (el anillo viejo se va, uno intermedio lo sigue y nace un
+    borde nuevo desde adentro), con el humo que se rehace después;
+  - trazos de circuito horizontales adentro del disco, junto al borde, y afuera hacia los lados del cuadro; en los
+    costados se dibujan trazos más brillantes (pedazos, corchetes y líneas con un pico) cerca del final del tramo;
+  - adentro del disco, la red de líneas de una esfera que gira despacio y partículas que titilan.
+  El original es un loop de ida y vuelta: el cuadro k ≈ el 238 − k. La réplica avanza 4 s y retrocede 4 s:
+  todo depende de u = 4 − |4 − t|, que vale 0 en t = 0 y en t = 8 (cierra sin costura). Azar con semilla (mulberry32).
+  Coordenadas: px del cuadro de referencia (1302×478), escalado por altura y centrado.
+  Parámetros: ?play · ?t=1 · ?seed=7 · ?dim=1 (intensidad) · ?smoke=1 · ?rings=1 · ?web=1 · ?dots=1 · ?circuits=1
+              ?spin=0.1 (giro de la esfera, rad/s) · ?x3 (vista aclarada como ref/*-x3.png)
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: #070924; overflow: hidden; }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+</style>
+<script type="importmap">{ "imports": { "three": "./node_modules/three/build/three.module.js" } }</script>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<script type="module">
+import * as THREE from 'three';
+THREE.ColorManagement.enabled = false;
+
+const Q = new URLSearchParams(location.search);
+const qn = (k, d) => (Q.has(k) ? Number(Q.get(k)) : d);
+const DUR = 8, HALF = DUR / 2;
+const REF = { w: 1302, h: 478 }, CX = 648, CY = 240, RIM = 404, RS = 430;
+const SEED = qn('seed', 7), DIM = qn('dim', 1), SPIN = qn('spin', 0.1);
+
+function mulberry32(a) {
+  return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+const rnd = mulberry32(SEED);
+const range = (a, b) => a + (b - a) * rnd();
+
+// ---------- trazos de circuito (canvas 2D, se dibujan una sola vez) ----------
+// R = trazos de afuera, G = trazos de adentro del disco, B = trazos brillantes de los costados (glifos).
+// Segundo canvas (tiempos de los glifos): R = aparece, G = se va, en u = 2 + 2·valor.
+const cv = document.createElement('canvas'); cv.width = REF.w; cv.height = REF.h;
+const cx = cv.getContext('2d'); cx.fillStyle = '#000'; cx.fillRect(0, 0, REF.w, REF.h); cx.globalCompositeOperation = 'lighter';
+const tv = document.createElement('canvas'); tv.width = REF.w; tv.height = REF.h;
+const tx = tv.getContext('2d'); tx.fillStyle = '#000'; tx.fillRect(0, 0, REF.w, REF.h);
+cx.lineCap = 'round'; cx.lineJoin = 'round'; tx.lineCap = 'round'; tx.lineJoin = 'round';
+const rimX = (y, r = RIM) => Math.sqrt(Math.max(0, r * r - (y - CY) * (y - CY)));
+
+// polilínea horizontal con escalones a 45°, desde x0 hacia dir (±1), largo L
+function tracePath(x0, y0, dir, L) {
+  const pts = [[x0, y0]]; let x = x0, y = y0, left = L;
+  const jogs = Math.floor(range(0, 2.6));
+  for (let j = 0; j <= jogs && left > 0; j++) {
+    const run = j === jogs ? left : Math.min(left, range(25, 0.6 * L));
+    x += dir * run; left -= run; pts.push([x, y]);
+    if (j < jogs && left > 20) { const dy = (rnd() < 0.5 ? -1 : 1) * range(8, 26); x += dir * Math.abs(dy); y += dy; left -= Math.abs(dy); pts.push([x, y]); }
+  }
+  return pts;
+}
+function stroke(ctx, pts, style, w) { ctx.strokeStyle = style; ctx.lineWidth = w; ctx.beginPath(); pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.stroke(); }
+
+for (const side of [-1, 1]) {
+  // adentro: del borde hacia el centro (medido: x ≈ 280–480 a la izquierda, 820–1030 a la derecha, y ≈ 150–335)
+  for (let i = 0; i < 12; i++) {
+    const y = range(150, 335), x0 = CX + side * (rimX(y) - 4);
+    const a = range(0.35, 1);
+    stroke(cx, tracePath(x0, y, -side, range(80, 250)), `rgba(0,255,0,${a})`, range(1.8, 2.6));
+  }
+  // afuera: del borde hacia el costado del cuadro
+  for (let i = 0; i < 11; i++) {
+    const y = range(160, 320), x0 = CX + side * (rimX(y) + range(-30, 40));
+    const a = range(0.35, 0.9);
+    stroke(cx, tracePath(x0, y, side, range(90, 420)), `rgba(255,0,0,${a})`, range(1.8, 2.8));
+  }
+}
+
+// glifos del costado derecho (x ≈ 1185–1302); el izquierdo es el mismo girado 180° alrededor del centro del cuadro
+const glyphs = [];
+for (let i = 0; i < 9; i++) {           // pedazos sueltos: aparecen ~2.3–2.8 y se van ~3.1–3.6
+  const x = range(1200, 1262), y = range(140, 335), w = range(30, 52), h = range(12, 24) * (rnd() < 0.5 ? -1 : 1);
+  const k = Math.floor(rnd() * 4);
+  const pts = k === 0 ? [[x, y], [x + w, y]]
+    : k === 1 ? [[x, y], [x + 4, y + h], [x + w - 4, y + h], [x + w, y]]                    // corchete ∪ / ∩
+    : k === 2 ? [[x, y], [x + w * 0.4, y], [x + w * 0.4 + Math.abs(h), y + h], [x + w, y + h]] // escalón
+    : [[x, y], [x + w * 0.5, y], [x + w * 0.5, y + h]];
+  glyphs.push({ pts, a: range(2.3, 2.85), e: rnd() < 0.45 ? 4.2 : range(3.1, 3.7), grow: false });
+}
+for (let i = 0; i < 5; i++) {           // líneas largas con un pico: se dibujan desde el borde del cuadro hacia adentro, ~3.1–3.9
+  const y = range(150, 335), xs = 1302, xe = range(1150, 1215), bx = range(xe + 20, 1250), bh = range(12, 22) * (rnd() < 0.5 ? -1 : 1);
+  const pts = rnd() < 0.8 ? [[xs, y], [bx + 22, y], [bx + 10, y + bh], [bx - 2, y + bh], [bx - 14, y], [xe, y]] : [[xs, y], [bx, y], [bx - Math.abs(bh), y + bh], [xe, y + bh]];
+  glyphs.push({ pts, a: range(3.0, 3.35), e: 4.2, grow: true, xs, xe });
+}
+const enc = (u) => Math.round(Math.max(0, Math.min(1, (u - 2) / 2)) * 255);
+for (const g of glyphs) {
+  for (const flip of [false, true]) {
+    const P = g.pts.map(([x, y]) => (flip ? [REF.w - x, REF.h - y] : [x, y]));
+    stroke(cx, P, 'rgba(0,0,255,1)', 4);
+    if (!g.grow) { stroke(tx, P, `rgb(${enc(g.a)},${enc(g.e)},0)`, 9); continue; }
+    // por tramos cortos: cada pedazo aparece cuando lo alcanza el trazo (0.6 s de punta a punta)
+    for (let s = 0; s < P.length - 1; s++) {
+      const [x1, y1] = P[s], [x2, y2] = P[s + 1], n = Math.max(1, Math.ceil(Math.hypot(x2 - x1, y2 - y1) / 4));
+      for (let k = 0; k < n; k++) {
+        const xa = x1 + (x2 - x1) * k / n, ya = y1 + (y2 - y1) * k / n, xb = x1 + (x2 - x1) * (k + 1) / n, yb = y1 + (y2 - y1) * (k + 1) / n;
+        const xo = flip ? REF.w - xa : xa, f = Math.abs(xo - g.xs) / Math.abs(g.xs - g.xe);
+        stroke(tx, [[xa, ya], [xb, yb]], `rgb(${enc(g.a + 0.6 * f)},${enc(g.e)},0)`, 9);
+      }
+    }
+  }
+}
+const texC = new THREE.CanvasTexture(cv); texC.minFilter = THREE.LinearFilter; texC.generateMipmaps = false;
+const texT = new THREE.CanvasTexture(tv); texT.minFilter = texT.magFilter = THREE.NearestFilter; texT.generateMipmaps = false;
+
+// ---------- red de la esfera: semillas de Voronoi sobre la esfera (Fibonacci con jitter) ----------
+const NSEED = 46, seeds = [];
+for (let i = 0; i < NSEED; i++) {
+  const z = 1 - 2 * (i + 0.5) / NSEED, rr = Math.sqrt(1 - z * z), ph = i * 2.39996 + range(-0.35, 0.35);
+  const v = new THREE.Vector3(rr * Math.cos(ph), z + range(-0.06, 0.06), rr * Math.sin(ph)).normalize();
+  seeds.push(v);
+}
+
+const U = {
+  uRes: { value: new THREE.Vector2(1, 1) }, uK: { value: 1 }, uU: { value: 0 }, uRot: { value: 0 },
+  uTex: { value: texC }, uTim: { value: texT }, uSeeds: { value: seeds },
+  uDim: { value: DIM }, uSmoke: { value: qn('smoke', 1) }, uRings: { value: qn('rings', 1) }, uWeb: { value: qn('web', 1) },
+  uCirc: { value: qn('circuits', 1) }, uX3: { value: Q.has('x3') ? 1 : 0 },
+};
+const mat = new THREE.ShaderMaterial({
+  uniforms: U, depthTest: false, depthWrite: false,
+  vertexShader: `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: `
+    uniform vec2 uRes; uniform float uK, uU, uRot, uDim, uSmoke, uRings, uWeb, uCirc, uX3;
+    uniform sampler2D uTex, uTim; uniform vec3 uSeeds[${NSEED}];
+    const vec2 C = vec2(${CX.toFixed(1)}, ${CY.toFixed(1)});
+    const float RIM = ${RIM.toFixed(1)}, RS = ${RS.toFixed(1)};
+    const vec3 BG = vec3(7.0, 9.0, 36.0) / 255.0;
+    const vec3 SMOKE = vec3(0.50, 0.55, 1.0);      // humo lavanda: R≈G, B≈2× (medido (52,58,129) en lo más claro)
+    const vec3 ELEC = vec3(0.30, 0.48, 1.0);       // chispas del borde, más saturadas
+    // ruido simplex 3D (Ashima / Stefan Gustavson, dominio público)
+    vec3 mod289(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+    vec4 mod289(vec4 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+    vec4 permute(vec4 x) { return mod289(((x * 34.0) + 1.0) * x); }
+    vec4 taylorInvSqrt(vec4 r) { return 1.79284291400159 - 0.85373472095314 * r; }
+    float snoise(vec3 v) {
+      const vec2 C = vec2(1.0 / 6.0, 1.0 / 3.0); const vec4 D = vec4(0.0, 0.5, 1.0, 2.0);
+      vec3 i = floor(v + dot(v, C.yyy)); vec3 x0 = v - i + dot(i, C.xxx);
+      vec3 g = step(x0.yzx, x0.xyz); vec3 l = 1.0 - g; vec3 i1 = min(g.xyz, l.zxy); vec3 i2 = max(g.xyz, l.zxy);
+      vec3 x1 = x0 - i1 + C.xxx; vec3 x2 = x0 - i2 + C.yyy; vec3 x3 = x0 - D.yyy;
+      i = mod289(i);
+      vec4 p = permute(permute(permute(i.z + vec4(0.0, i1.z, i2.z, 1.0)) + i.y + vec4(0.0, i1.y, i2.y, 1.0)) + i.x + vec4(0.0, i1.x, i2.x, 1.0));
+      float n_ = 0.142857142857; vec3 ns = n_ * D.wyz - D.xzx;
+      vec4 j = p - 49.0 * floor(p * ns.z * ns.z); vec4 x_ = floor(j * ns.z); vec4 y_ = floor(j - 7.0 * x_);
+      vec4 x = x_ * ns.x + ns.yyyy; vec4 y = y_ * ns.x + ns.yyyy; vec4 h = 1.0 - abs(x) - abs(y);
+      vec4 b0 = vec4(x.xy, y.xy); vec4 b1 = vec4(x.zw, y.zw);
+      vec4 s0 = floor(b0) * 2.0 + 1.0; vec4 s1 = floor(b1) * 2.0 + 1.0; vec4 sh = -step(h, vec4(0.0));
+      vec4 a0 = b0.xzyw + s0.xzyw * sh.xxyy; vec4 a1 = b1.xzyw + s1.xzyw * sh.zzww;
+      vec3 p0 = vec3(a0.xy, h.x); vec3 p1 = vec3(a0.zw, h.y); vec3 p2 = vec3(a1.xy, h.z); vec3 p3 = vec3(a1.zw, h.w);
+      vec4 norm = taylorInvSqrt(vec4(dot(p0, p0), dot(p1, p1), dot(p2, p2), dot(p3, p3)));
+      p0 *= norm.x; p1 *= norm.y; p2 *= norm.z; p3 *= norm.w;
+      vec4 m = max(0.6 - vec4(dot(x0, x0), dot(x1, x1), dot(x2, x2), dot(x3, x3)), 0.0); m = m * m;
+      return 42.0 * dot(m * m, vec4(dot(p0, x0), dot(p1, x1), dot(p2, x2), dot(p3, x3)));
+    }
+    float fbm(vec3 p) { return 0.55 * snoise(p) + 0.28 * snoise(p * 2.03 + 11.0) + 0.14 * snoise(p * 4.1 + 23.0); }
+    float g1(float x, float w) { return exp(-x * x / (w * w)); }
+
+    // anillo de humo alrededor de un borde de radio RIM, evaluado en el radio local rr; k separa variantes del ruido
+    vec3 band(float rr, vec2 dir, float u, float k, float crisp) {
+      if (rr < 330.0 || rr > 720.0) return vec3(0.0);
+      float side = g1(dir.y * rr, 85.0);                                     // altura media: donde llegan los circuitos
+      // humo: hojas con bordes finos y curvos (isolíneas de un ruido deformado), alargadas a lo largo del anillo
+      vec3 P = vec3(dir * 1.5, rr / 40.0 - u * 0.2) + k * 17.0;
+      float w = snoise(vec3(dir * 1.1, rr / 90.0) + vec3(3.1 + k, 7.7, u * 0.12));
+      float n = 0.8 * snoise(P + vec3(0.25 * w, -0.2 * w, 0.9 * w)) + 0.2 * snoise(P * 2.2 + vec3(5.0, 1.0, u * 0.25));
+      float n2 = snoise(P * vec3(1.3, 1.3, 0.8) + vec3(w * 0.3, 2.0, 9.0 + 0.8 * w));
+      float edges = g1(n, 0.11) + 0.6 * g1(n2 - 0.3, 0.09);
+      float body = smoothstep(-0.1, 0.8, n);
+      float lo = 0.5 + 0.5 * snoise(vec3(dir * 1.5 + k * 5.0, u * 0.12));     // lóbulos lentos del borde de afuera
+      float outer = 530.0 + 170.0 * lo * lo + 40.0 * lo;
+      float env = smoothstep(388.0, 420.0, rr) * (1.0 - smoothstep(495.0, outer, rr));
+      float patches = 0.45 + 0.9 * smoothstep(-0.45, 0.55, snoise(vec3(dir * 2.3 + k * 3.0, u * 0.18 + 4.0)));   // mechones grandes y huecos
+      float smoke = env * (0.9 * edges + 0.5 * body) * patches;
+      // borde interior (RIM) y bordes nítidos del anillo que crecen durante la oleada
+      float edge = g1(rr - RIM - 4.0, 5.0) * (0.45 + 0.35 * snoise(vec3(dir * 6.0, u * 0.5 + k))) + crisp * (0.9 * g1(rr - RIM - 4.0, 5.0) + 0.75 * g1(rr - RIM - 74.0, 6.0)) * (0.75 + 0.5 * edges);
+      // chispas eléctricas a media altura, del borde hacia afuera
+      // filamentos eléctricos finos y ondulados (isolíneas de un ruido rápido), no motas
+      float hf = snoise(vec3(dir * 9.0, rr / 16.0 + u * 0.9 + k));
+      float elec = side * g1(hf, 0.13) * smoothstep(RIM - 30.0, RIM - 4.0, rr) * (1.0 - smoothstep(RIM + 15.0, RIM + 60.0, rr));
+      return SMOKE * 0.50 * smoke * uSmoke + mix(SMOKE, ELEC, 0.5) * 0.24 * edge + ELEC * 0.45 * elec;
+    }
+    // anillo nítido suelto (oleada) de radio R
+    vec3 ring(float r, vec2 dir, float R, float w, float u, float k) {
+      if (abs(r - R) > 60.0) return vec3(0.0);
+      float t = 0.6 + 0.6 * snoise(vec3(dir * 5.0 + k, r / 30.0 + u * 0.4));
+      return SMOKE * (0.22 * g1(r - R, w) + 0.09 * g1(r - R, w * 3.5)) * t;
+    }
+
+    void main() {
+      vec2 px = gl_FragCoord.xy;
+      vec2 q = vec2((px.x - uRes.x * 0.5) / uK + ${(REF.w / 2).toFixed(1)}, (uRes.y - px.y) / uK);   // px de referencia, y hacia abajo
+      vec2 d = q - C; float r = length(d); vec2 dir = d / max(r, 1e-3);
+      float u = uU;
+      vec3 col = BG;
+      // disco: centro más claro (8,11,61) que baja a (6,10,43) hacia r ≈ 200 y se mantiene hasta el borde
+      float disc = 1.0 - smoothstep(RIM - 12.0, RIM + 4.0, r);
+      col = mix(col, mix(vec3(8.0, 11.0, 61.0), vec3(7.0, 11.0, 46.0), smoothstep(0.0, 210.0, r)) / 255.0, disc);
+      col *= 1.0 - 0.06 * smoothstep(300.0, 380.0, r) * disc;                  // lente oscura junto al borde, por dentro
+      // red de la esfera (Voronoi sobre la esfera que gira en torno al eje vertical)
+      if (r < RS && uWeb > 0.0) {
+        vec3 P = vec3(d.x, -d.y, sqrt(RS * RS - r * r)) / RS;
+        float c = cos(uRot), s = sin(uRot);
+        P = vec3(c * P.x - s * P.z, P.y, s * P.x + c * P.z);
+        float b1 = -2.0, b2 = -2.0; vec3 s1 = vec3(0.0), s2 = vec3(0.0);
+        for (int i = 0; i < ${NSEED}; i++) {
+          float v = dot(P, uSeeds[i]);
+          if (v > b1) { b2 = b1; s2 = s1; b1 = v; s1 = uSeeds[i]; } else if (v > b2) { b2 = v; s2 = uSeeds[i]; }
+        }
+        float e = (b1 - b2) / max(length(s1 - s2), 1e-3) * RS;              // distancia al borde de la celda, px
+        float line = 1.0 - smoothstep(0.4, 2.6, e);
+        float vis = (1.0 - smoothstep(RIM - 60.0, RIM - 5.0, r)) * (0.55 + 0.45 * snoise(vec3(P * 2.5)));
+        col += vec3(0.036, 0.04, 0.105) * line * vis * uWeb * uDim;
+      }
+      // circuitos
+      if (uCirc > 0.0 && q.x >= 0.0 && q.x <= ${REF.w.toFixed(1)}) {
+        vec2 uv = vec2(q.x / ${REF.w.toFixed(1)}, 1.0 - q.y / ${REF.h.toFixed(1)});
+        vec3 tc = texture2D(uTex, uv).rgb;
+        vec2 tm = texture2D(uTim, uv).rg * 2.0 + 2.0;
+        tm.y += 10.0 * step(3.99, tm.y);                                       // 4 = no se va (se queda hasta la vuelta)
+        float glyph = tc.b * smoothstep(tm.x, tm.x + 0.18, u) * (1.0 - smoothstep(tm.y - 0.15, tm.y, u));
+        float outside = smoothstep(RIM - 4.0, RIM + 6.0, r);
+        col += (vec3(20.0, 30.0, 74.0) * tc.r * outside * (1.0 + 0.9 * g1(r - 450.0, 70.0)) + (vec3(19.0, 20.0, 42.0) + vec3(14.0, 30.0, 95.0) * g1(r - RIM + 15.0, 40.0)) * tc.g * disc + vec3(25.0, 40.0, 98.0) * glyph) / 255.0 * uCirc * uDim;
+      }
+      // ---- anillo de humo y oleada (u en 0…4; ver mediciones en el README) ----
+      vec3 b = vec3(0.0);
+      float x = max(0.0, u - 1.05);
+      float dA = 145.0 * (x - 0.12 * (1.0 - exp(-x / 0.12)));                 // el anillo viejo se va hacia afuera (~145 px/s)
+      float crispA = smoothstep(1.15, 1.6, u) * (1.0 - smoothstep(2.05, 2.5, u));
+      float wA = 1.0 - smoothstep(1.95, 2.65, u);
+      float rA = 440.0 + 1.05 * dA;
+      // el humo viejo viaja un poco más lento que su anillo: queda entre B y A, y no pasa más allá de A
+      b += band(r - 0.75 * dA, dir, min(u, 1.05) + x * 0.3, 0.0, 0.0) * wA * mix(1.0, 0.75, smoothstep(1.2, 1.8, u) * uRings) * (1.0 - smoothstep(rA + 10.0, rA + 55.0, r) * step(1.06, u));
+      // A: el anillo brillante del borde viejo (r≈458) se va hacia afuera con el humo
+      if (uRings > 0.0 && crispA > 0.0) b += ring(r, dir, rA, 6.5, u, 1.0) * crispA * 2.2;
+      float wN = smoothstep(2.05, 3.0, u);                                     // el humo se rehace sobre el borde nuevo
+      b += band(r, dir, u, 1.0, 0.0) * wN;
+      if (uRings > 0.0) {
+        // B: anillo intermedio que sale de r≈410 a ~190 px/s
+        float wB = smoothstep(1.55, 1.8, u) * (1.0 - smoothstep(2.15, 2.6, u));
+        if (wB > 0.0) b += ring(r, dir, 410.0 + 190.0 * (u - 1.6), 6.5, u, 3.0) * wB * 2.6;
+        // C: borde nuevo que nace adentro (r≈340) y se frena en r≈480, con chispas
+        float rC = min(482.0, 348.0 + 98.0 * (u - 1.4) + 25.0 * max(0.0, u - 1.9));   // ~100–125 px/s, se detiene en r≈482
+        float wC = smoothstep(1.3, 1.65, u) * (1.0 - 0.85 * smoothstep(2.4, 3.0, u));
+        if (wC > 0.0) {
+          b += ring(r, dir, rC, 6.0, u, 5.0) * wC * 2.4;
+          float hf = snoise(vec3(dir * 9.0, r / 16.0 + u * 0.9 + 9.0));
+          b += ELEC * 0.4 * g1(dir.y * r, 95.0) * g1(hf, 0.13) * smoothstep(rC - 24.0, rC - 2.0, r) * (1.0 - smoothstep(rC + 2.0, rC + 10.0, r)) * wC;
+        }
+        // Z2: el borde de la oleada anterior, brillante en r≈452 al comienzo, se apaga en ~0.6 s
+        float wZ2 = 1.0 - smoothstep(0.0, 0.7, u);
+        if (wZ2 > 0.0) b += ring(r, dir, 460.0 + 15.0 * u, 5.5, u, 11.0) * wZ2 * 1.6;
+        // Z: cola de la oleada anterior, sale de r≈536 a ~190 px/s al comienzo
+        float wZ = 1.0 - smoothstep(0.1, 0.65, u);
+        if (wZ > 0.0) b += ring(r, dir, 538.0 + 190.0 * u, 6.0, u, 7.0) * wZ * 1.7;
+      }
+      // compresión suave de los picos: el original no pasa de luma ≈ 86/255
+      float lb = dot(b, vec3(0.2126, 0.7152, 0.0722));
+      if (lb > 0.2) b *= (0.2 + 0.45 * (lb - 0.2)) / lb;
+      col += b * uDim;
+      if (uX3 > 0.5) col = clamp(vec3(col.r * 3.0, col.g * 3.0, (col.b - 30.0 / 255.0) * 2.5 + 30.0 / 255.0), 0.0, 1.0);
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+});
+// el fondo se dibuja a media resolución y la GPU lo escala con filtrado lineal: la suavidad del original sin desenfoque caro
+const RT_SCALE = qn('rt', 0.5);
+const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false });
+const blitMat = new THREE.ShaderMaterial({
+  uniforms: { uSrc: { value: rt.texture } }, depthTest: false, depthWrite: false,
+  vertexShader: `varying vec2 vUv; void main() { vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: `uniform sampler2D uSrc; varying vec2 vUv;
+    void main() {
+      vec3 col = texture2D(uSrc, vUv).rgb;
+      col += (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;   // tramado contra bandas
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+});
+const blitScene = new THREE.Scene();
+const blitQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), blitMat); blitQuad.frustumCulled = false; blitScene.add(blitQuad);
+const scene = new THREE.Scene(), cam = new THREE.Camera();
+const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat); quad.frustumCulled = false; quad.renderOrder = 0; scene.add(quad);
+
+// ---------- partículas dentro de la esfera (puntos gaussianos, mezcla aditiva) ----------
+const NP = Math.round(700 * qn('dots', 1));
+const pts3 = [], pAttr = new Float32Array(NP * 3), pPos = new Float32Array(NP * 3);
+for (let i = 0; i < NP; i++) {
+  const z = range(-1, 1), ph = range(0, Math.PI * 2), rr = Math.sqrt(1 - z * z), rad = RS * Math.cbrt(range(0.25, 1));
+  pts3.push([rr * Math.cos(ph) * rad, z * rad, rr * Math.sin(ph) * rad]);
+  const big = rnd() < 0.12;
+  pAttr.set([big ? range(3.6, 5.0) : range(2.4, 3.6), range(0, Math.PI * 2), (big ? range(1.0, 1.4) : range(0.5, 1.0)) * (0.6 + 0.8 * rnd())], i * 3);
+}
+const pGeo = new THREE.BufferGeometry();
+pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
+pGeo.setAttribute('aInfo', new THREE.BufferAttribute(pAttr, 3));
+const PU = { uK: { value: 1 }, uU: { value: 0 }, uDim: { value: DIM }, uX3: U.uX3 };
+const pMat = new THREE.ShaderMaterial({
+  uniforms: PU, transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending,
+  vertexShader: `
+    attribute vec3 aInfo; uniform float uK, uU; varying float vB;
+    void main() {
+      vec2 d = vec2(position.x - ${CX.toFixed(1)}, position.y - ${CY.toFixed(1)});
+      float r = length(d);
+      float tw = 0.55 + 0.45 * sin(aInfo.y + uU * (1.6 + 2.0 * fract(aInfo.y * 3.7)));
+      vB = aInfo.z * tw * (position.z > 0.0 ? 1.0 : 0.45) * (1.0 - smoothstep(${(RIM - 40).toFixed(1)}, ${(RIM - 8).toFixed(1)}, r));
+      gl_PointSize = aInfo.x * 2.6 * uK;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position.xy, 0.0, 1.0);
+    }`,
+  fragmentShader: `
+    uniform float uDim, uX3; varying float vB;
+    void main() {
+      vec2 c = gl_PointCoord - 0.5; float g = exp(-dot(c, c) * 16.0);
+      vec3 col = vec3(0.22, 0.21, 0.31) * g * vB * uDim;
+      if (uX3 > 0.5) col *= vec3(3.0, 3.0, 2.5);
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+});
+const pScene = new THREE.Scene();
+const pCam = new THREE.OrthographicCamera(0, REF.w, 0, REF.h, -1, 1);    // y hacia abajo, como el cuadro de referencia
+const points = new THREE.Points(pGeo, pMat); points.frustumCulled = false; pScene.add(points);
+
+const canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, preserveDrawingBuffer: !Q.has('play') });
+renderer.setPixelRatio(Q.has('play') ? Math.min(2, devicePixelRatio) : 1);
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+renderer.autoClear = false;
+
+function seek(sec) {
+  const t = ((sec % DUR) + DUR) % DUR;
+  const u = HALF - Math.abs(HALF - t);                     // ida y vuelta: 0 → 4 → 0
+  const rot = SPIN * u;
+  U.uU.value = u; U.uRot.value = rot; PU.uU.value = u;
+  const c = Math.cos(rot), s = Math.sin(rot);
+  for (let i = 0; i < NP; i++) {
+    const [x, y, z] = pts3[i];
+    pPos[i * 3] = CX + c * x + s * z; pPos[i * 3 + 1] = CY - y; pPos[i * 3 + 2] = -s * x + c * z;
+  }
+  pGeo.attributes.position.needsUpdate = true;
+  renderer.setRenderTarget(rt); renderer.clear(); renderer.render(scene, cam);
+  renderer.setRenderTarget(null); renderer.clear(); renderer.render(blitScene, cam);
+  renderer.render(pScene, pCam);
+}
+function resize() {
+  renderer.setSize(innerWidth, innerHeight, false);
+  const buf = renderer.getDrawingBufferSize(new THREE.Vector2());
+  const K = buf.y / REF.h, wr = buf.x / K;
+  const rw = Math.max(2, Math.round(buf.x * RT_SCALE)), rh = Math.max(2, Math.round(buf.y * RT_SCALE));
+  rt.setSize(rw, rh);
+  U.uRes.value.set(rw, rh); U.uK.value = rh / REF.h; PU.uK.value = K;
+  pCam.left = REF.w / 2 - wr / 2; pCam.right = REF.w / 2 + wr / 2; pCam.updateProjectionMatrix();
+}
+
+resize();
+let lastT = qn('t', 0);
+addEventListener('resize', () => { resize(); seek(lastT); });
+window.DUR = DUR;
+window.seek = (s) => { lastT = s; seek(s); };
+window.stats = { traces: glyphs.length, seeds: NSEED, particles: NP };
+window.seek(lastT);
+if (Q.has('play')) {
+  const t0 = performance.now() - lastT * 1000;
+  const loop = (now) => { window.seek(((now - t0) / 1000) % DUR); requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>

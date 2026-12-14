@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tech Support Loop</title>
+<!--
+  Réplica del banner "Tech Support" (ref/: cuadros del video original de 8 s, 1284×390, 30 fps).
+  Estelas horizontales de luz azul sobre azul noche: haces de fibras finas, levemente curvas (las de arriba se comban
+  hacia el centro y las de abajo se arquean, como una distorsión de cojín), con alguna estela ancha desenfocada.
+  Las líneas casi no se mueven en vertical: lo que corre es la luz a lo largo de cada haz (un tramo encendido con un
+  destello blanco-lavanda), a la derecha en los haces de arriba y del medio, a la izquierda en el haz de abajo.
+  El original es de ida y vuelta: 4 s hacia adelante y los mismos 4 s al revés (cuadro f = cuadro 238 − f, PSNR ≈ 43 dB).
+  Aquí igual: el estado depende de p = 4 − |T − 4|, así que el loop cierra sin costura por construcción.
+  Todo se dibuja por píxel en un shader; el color sale de una curva que satura el azul en ~135 (como el original).
+  Coordenadas: px del cuadro de referencia (x a la derecha, y hacia abajo). El cuadro se escala por altura y se centra.
+  Parámetros: ?play · ?t=2 · ?dur=8 · ?seed=7 · ?dim=1 (intensidad de las estelas) · ?fill=1 (cantidad de fibras de relleno)
+              ?speed=1 (velocidad de la luz) · ?hot=1 (intensidad de los destellos)
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: rgb(9, 13, 44); overflow: hidden; }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+</style>
+<script type="importmap">{ "imports": { "three": "./node_modules/three/build/three.module.js" } }</script>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<script type="module">
+import * as THREE from 'three';
+THREE.ColorManagement.enabled = false;                    // los colores medidos se usan tal cual
+
+const Q = new URLSearchParams(location.search);
+const qn = (k, d) => (Q.has(k) ? Number(Q.get(k)) : d);
+const DUR = qn('dur', 8);
+const REF = { w: 1284, h: 390 };
+const SEED = qn('seed', 7), DIM = qn('dim', 1), FILL = qn('fill', 1), SPEED = qn('speed', 1), HOT = qn('hot', 1);
+
+function mulberry32(a) {
+  return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+const rnd = mulberry32(SEED);
+const range = (a, b) => a + (b - a) * rnd();
+
+// ---------- Haces (medidos en ref/ref-0..4.png; p = segundos de la ida, 0..4) ----------
+// y: altura del haz en x = 642 · cv: desvío en los bordes (x = 0 y 1284), negativo = puntas arriba · sl: pendiente
+// off: desplazamientos de cada fibra · cx, vx: centro del tramo encendido en p = 0 y su velocidad (px/s)
+// L, Lt: medio largo del tramo por delante y por detrás (estela) · a: brillo de las fibras · glow: estela ancha (ancho, brillo)
+// hot: destello blanco-lavanda en la fibra 'hotOff' (brillo, medio largo)
+const BUNDLES = [
+  // arriba: haz combado, destello que cruza a la derecha (~500 px/s: x ≈ 450 → 680 → 950 en t = 0 → 0.5 → 1) y se apaga hacia p ≈ 2
+  { y: 88, cv: -34, sl: 0, off: [-62, -50, -34, -18, -8, 0, 7, 18, 30, 42], cx: 440, vx: 500, L: 650, Lt: 760, a: 1.0, glow: [30, 1.3], hot: [2.4, 210], hotOff: 0, gate: [-2, -1, 1.0, 2.3] },
+  // arriba, línea alta y tenue que cruza más lento
+  { y: 40, cv: -46, sl: 0, off: [0, -9, 7], cx: 820, vx: 170, L: 650, Lt: 700, a: 0.7, glow: [12, 0.4], hot: [1.0, 160], hotOff: 0 },
+  // arriba-izquierda: entra al final de la ida (visible en p ≈ 3–4)
+  { y: 96, cv: -14, sl: 0.035, off: [-38, -24, -12, 0, 14, 30], cx: -760, vx: 270, L: 520, Lt: 520, a: 0.8, glow: [22, 0.6], hot: [0, 1], hotOff: 0 },
+  // medio: estela ancha desenfocada que avanza despacio a la derecha
+  { y: 193, cv: 0, sl: 0.004, off: [0], cx: 500, vx: 125, L: 220, Lt: 200, a: 0.0, glow: [16, 2.6], hot: [0, 1], hotOff: 0 },
+  // medio: fibras finas a la izquierda de la estela
+  { y: 178, cv: 2, sl: 0.0, off: [0, 26], cx: 220, vx: 70, L: 520, Lt: 520, a: 0.6, glow: [6, 0.2], hot: [0, 1], hotOff: 0 },
+  // fibras finas fijas del medio-bajo
+  { y: 238, cv: 0, sl: -0.004, off: [0, 6], cx: 260, vx: 0, L: 430, Lt: 430, a: 0.75, glow: [7, 0.45], hot: [0, 1], hotOff: 0 },
+  { y: 272, cv: 4, sl: 0.006, off: [0], cx: 700, vx: 25, L: 700, Lt: 700, a: 0.55, glow: [5, 0.2], hot: [0, 1], hotOff: 0 },
+  // abajo: haz arqueado cuya luz corre a la izquierda (~330 px/s), máximo hacia p ≈ 2–3
+  { y: 352, cv: 26, sl: 0, off: [-16, -7, 0, 5, 12, 24], cx: 1320, vx: -330, L: 420, Lt: 520, a: 1.0, glow: [20, 1.4], hot: [2.4, 220], hotOff: 0 },
+  // abajo-derecha: fibras que avanzan despacio a la derecha
+  { y: 334, cv: 10, sl: 0.012, off: [0, -11, 9], cx: 900, vx: 110, L: 480, Lt: 480, a: 0.7, glow: [14, 0.6], hot: [0, 1], hotOff: 0 },
+];
+
+// ---------- Fibras (una por entrada del shader) ----------
+// P0: y, sl, cv, ancho · P1: cx, vx, L, Lt · P2: brillo, destello, largo del destello, 0
+// P3 (gate): el haz se enciende entre p = in0 e in1 y se apaga entre out0 y out1 (segundos de la ida)
+const GATE = [-2, -1, 9, 10];
+const FIB = [];
+for (const b of BUNDLES) {
+  b.off.forEach((o, j) => {
+    const w = range(0.9, 1.6), a = b.a * range(0.6, 1.15);
+    const dcx = range(-60, 60);
+    if (a > 0) FIB.push([[b.y + o, b.sl, b.cv * (1 + o / 140), w], [b.cx + dcx, b.vx, b.L, b.Lt], [a, o === b.hotOff ? b.hot[0] : 0, b.hot[1], 0], b.gate || GATE]);
+  });
+  if (b.glow[1] > 0) FIB.push([[b.y, b.sl, b.cv, b.glow[0]], [b.cx, b.vx, b.L, b.Lt], [b.glow[1], 0, 1, 0], b.gate || GATE]);
+}
+// relleno: fibras tenues al azar, combadas como cojín según su altura
+const NFILL = Math.round(22 * FILL);
+for (let i = 0; i < NFILL; i++) {
+  const y = range(5, REF.h - 5), vx = range(-160, 260);
+  FIB.push([[y, range(-0.02, 0.02), -0.28 * (REF.h / 2 - y), range(0.9, 2.2)], [range(-200, REF.w + 200), vx, range(250, 600), range(250, 700)], [range(0.07, 0.2), 0, 1, 0], GATE]);
+}
+const N = FIB.length;
+
+// ---------- Renderer ----------
+const canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, preserveDrawingBuffer: !Q.has('play') });
+renderer.setPixelRatio(Q.has('play') ? Math.min(2, devicePixelRatio) : 1);
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+const scene = new THREE.Scene();
+const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -1, 1);
+
+const v4 = (k) => FIB.map((f) => new THREE.Vector4(...f[k]));
+const U = {
+  uP: { value: 0 }, uK: { value: 1 }, uRes: { value: new THREE.Vector2(1, 1) }, uDim: { value: DIM }, uSpeed: { value: SPEED }, uHot: { value: HOT },
+  uA: { value: v4(0) }, uB: { value: v4(1) }, uC: { value: v4(2) }, uD: { value: v4(3) },
+};
+const mat = new THREE.ShaderMaterial({
+  uniforms: U, depthTest: false, depthWrite: false,
+  vertexShader: `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: `
+    uniform float uP, uK, uDim, uSpeed, uHot;
+    uniform vec2 uRes;
+    uniform vec4 uA[${N}], uB[${N}], uC[${N}], uD[${N}];
+    const float XC = ${(REF.w / 2).toFixed(1)};
+    void main() {
+      vec2 px = gl_FragCoord.xy;
+      vec2 p = vec2((px.x - uRes.x * 0.5) / uK + XC, (uRes.y - px.y) / uK);
+      float aa = 0.5 / uK;
+      float I = 0.0, H = 0.0;
+      float u = (p.x - XC) / XC;
+      for (int i = 0; i < ${N}; i++) {
+        vec4 A = uA[i], B = uB[i], C = uC[i], D = uD[i];
+        float g = smoothstep(D.x, D.y, uP) * (1.0 - smoothstep(D.z, D.w, uP));
+        if (g <= 0.0) continue;
+        float yc = A.x + A.y * (p.x - XC) + A.z * u * u;
+        float w = A.w + aa;
+        float d = (p.y - yc) / w;
+        if (abs(d) > 4.0) continue;
+        float cross = exp(-d * d);
+        float cx = B.x + B.y * uSpeed * uP;
+        float s = (p.x - cx) * sign(B.y + 1e-4);          // > 0 delante del tramo (sentido de avance)
+        float e = s > 0.0 ? s / B.z : s / B.w;
+        float env = exp(-e * e * 1.6);
+        I += C.x * g * cross * env;
+        if (C.y > 0.0) {
+          float hx = (p.x - cx) / C.z;
+          float dh = (p.y - yc) / (w + 2.5);                 // el destello es algo más ancho que la fibra
+          float hh = C.y * g * uHot * exp(-dh * dh * 1.5) * exp(-hx * hx * 1.8);
+          H += hh; I += hh;
+        }
+      }
+      I *= uDim; H *= uDim;
+      float b = 1.0 - exp(-I * 1.25);
+      float h = 1.0 - exp(-H * 1.2);
+      vec3 col = vec3(9.0, 13.0, 44.0) + vec3(2.0, 4.0, 92.0) * b + vec3(48.0, 54.0, 6.0) * h;
+      col /= 255.0;
+      col += (fract(sin(dot(px, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;   // tramado
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+});
+const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat); quad.frustumCulled = false; scene.add(quad);
+
+// ---------- Tiempo: ida y vuelta ----------
+function seek(sec) {
+  const T = (((sec % DUR) + DUR) % DUR);
+  U.uP.value = DUR / 2 - Math.abs(T - DUR / 2);            // 0 → 4 → 0 (en segundos de la ida)
+  renderer.render(scene, camera);
+}
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false);
+  const buf = renderer.getDrawingBufferSize(new THREE.Vector2());
+  U.uRes.value.copy(buf); U.uK.value = buf.y / REF.h;     // se escala por altura; en pantallas más angostas se recortan los lados
+}
+
+resize();
+let lastT = qn('t', 0);
+addEventListener('resize', () => { resize(); seek(lastT); });
+window.DUR = DUR;
+window.seek = (s) => { lastT = s; seek(s); };
+window.stats = { fibers: N, bundles: BUNDLES.length, fill: NFILL };
+window.seek(lastT);
+if (Q.has('play')) {
+  const t0 = performance.now() - lastT * 1000;
+  const loop = (now) => { window.seek(((now - t0) / 1000) % DUR); requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>
