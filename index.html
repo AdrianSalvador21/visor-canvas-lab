@@ -3,92 +3,169 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Banners Stratis</title>
+<title>Biblioteca de banners Stratis</title>
 <link rel="icon" href="data:,">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <!--
   Visor de todos los banners animados. Lee banners.json: cada banner tiene su video original y, si ya está hecho,
   la carpeta del proyecto con composition.html. Modos: canvas (la réplica en vivo, por defecto) y comparar (réplica y
   video original uno encima del otro, a la proporción del banner); un banner pendiente muestra su original.
   La selección queda en la URL (#id/modo) para poder compartirla.
-  Teclado: ← → cambiar banner · 1 canvas · 2 comparar · H esconder el panel.
+  Teclado: ← → cambiar banner · 1 canvas · 2 comparar · F pantalla completa · H esconder la lista.
 -->
 <style>
   :root {
-    --bg: #05071a; --panel: rgba(12, 15, 40, 0.86); --line: rgba(140, 155, 255, 0.22); --fg: #e3e6ff; --dim: #9ba2d6;
-    --acc: #8f9bff; --ok: #5fd3a2; --wait: #f0b45a; --ar: 2.72;
+    --bg: #F5F6F8; --surface: #FFFFFF; --line: #E4E7EC; --line-strong: #D0D5DD;
+    --fg: #101828; --fg-2: #344054; --dim: #5D6679; --brand: #1A1D4E; --brand-soft: #EEF0F8; --hover: #F2F4F7;
+    --wait: #B54708; --wait-soft: #FEF0C7; --ar: 2.72;
+    --shadow: 0 1px 3px rgba(16, 24, 40, 0.06), 0 1px 2px rgba(16, 24, 40, 0.04);
   }
   * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 13px/1.4 system-ui, "Segoe UI", sans-serif; overflow: hidden; }
-  #stage { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: stretch; justify-content: center; gap: 10px; }
-  .pane { position: relative; flex: 1 1 0; min-height: 0; background: #000; overflow: hidden; }
-  .pane iframe, .pane video { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: block; object-fit: cover; }
-  .pane .tag { position: absolute; top: 10px; right: 12px; padding: 3px 8px; border-radius: 6px; background: rgba(0, 0, 0, 0.55); color: var(--dim); font-size: 11px; letter-spacing: .06em; text-transform: uppercase; pointer-events: none; }
-  .pane .msg { position: absolute; inset: 0; display: grid; place-items: center; color: var(--dim); text-align: center; padding: 16px; }
-  /* comparar: dos paneles a la proporción del banner, uno encima del otro */
-  #stage.compare { padding: 16px; }
-  #stage.compare .pane { flex: 0 0 auto; width: min(100%, calc((100vh - 52px) / 2 * var(--ar))); aspect-ratio: var(--ar); align-self: center; border-radius: 6px; }
-  #stage.compare .pane video { object-fit: contain; }
+  html, body { margin: 0; height: 100%; }
+  body { background: var(--bg); color: var(--fg); font: 14px/1.45 Inter, system-ui, "Segoe UI", sans-serif; display: flex; flex-direction: column; overflow: hidden; }
+  button { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 
-  #ui { position: fixed; left: 16px; bottom: 16px; width: 320px; max-width: calc(100vw - 32px); background: var(--panel); border: 1px solid var(--line);
-    border-radius: 12px; backdrop-filter: blur(10px); box-shadow: 0 10px 40px rgba(0, 0, 0, 0.45); z-index: 10; }
-  #ui.hidden { display: none; }
-  #ui header { display: flex; align-items: center; gap: 8px; padding: 10px 10px 10px 12px; }
-  #ui header .t { flex: 1; min-width: 0; }
-  #ui header .t b { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
-  #ui header .t span { color: var(--dim); font-size: 11px; }
-  #ui button { background: rgba(143, 155, 255, 0.1); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; cursor: pointer; font: inherit; padding: 5px 9px; }
-  #ui button:hover { background: rgba(143, 155, 255, 0.22); }
-  #ui button:focus-visible, #ui input:focus-visible { outline: 2px solid var(--acc); outline-offset: 1px; }
-  #ui button.on { background: rgba(143, 155, 255, 0.34); border-color: var(--acc); }
-  #ui .body { padding: 0 10px 10px; }
-  #ui.min .body { display: none; }
-  .row { display: flex; gap: 6px; margin-bottom: 8px; }
-  .row > * { flex: 1; }
-  .badge { display: inline-block; padding: 1px 6px; border-radius: 99px; font-size: 10px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
-  .badge.ok { background: rgba(95, 211, 162, 0.16); color: var(--ok); }
-  .badge.wait { background: rgba(240, 180, 90, 0.16); color: var(--wait); }
-  #filter { width: 100%; padding: 6px 9px; margin-bottom: 6px; border-radius: 8px; border: 1px solid var(--line); background: rgba(0, 0, 0, 0.25); color: var(--fg); font: inherit; }
-  #list { max-height: min(46vh, 360px); overflow-y: auto; margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
-  #list li { display: flex; align-items: center; gap: 8px; padding: 6px 4px; border-bottom: 1px solid rgba(140, 155, 255, 0.08); cursor: pointer; }
-  #list li:hover { background: rgba(143, 155, 255, 0.08); }
-  #list li.cur { background: rgba(143, 155, 255, 0.2); }
-  #list li .n { color: var(--dim); width: 20px; text-align: right; font-variant-numeric: tabular-nums; }
-  #list li .name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
-  .dot.ok { background: var(--ok); } .dot.wait { background: var(--wait); }
-  .foot { display: flex; justify-content: space-between; color: var(--dim); font-size: 11px; margin-top: 8px; }
-  .foot a { color: var(--acc); }
-  #show { position: fixed; left: 16px; bottom: 16px; z-index: 10; display: none; }
-  #show.visible { display: block; }
-  #show button { background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; cursor: pointer; font: inherit; }
+  /* barra superior */
+  .top { height: 64px; flex: none; display: flex; align-items: center; gap: 16px; padding: 0 24px; background: var(--surface); border-bottom: 1px solid var(--line); }
+  .top img { height: 20px; width: auto; display: block; }
+  .top .sep { width: 1px; height: 24px; background: var(--line); }
+  .top .name { flex: 1; min-width: 0; font-weight: 600; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pill { padding: 4px 10px; border-radius: 99px; background: var(--hover); color: var(--fg-2); font-size: 12px; font-weight: 500; white-space: nowrap; }
+
+  .layout { flex: 1; min-height: 0; display: flex; }
+
+  /* lista */
+  aside { width: 320px; flex: none; display: flex; flex-direction: column; min-height: 0; background: var(--surface); border-right: 1px solid var(--line); }
+  body.nolist aside { display: none; }
+  .search { position: relative; padding: 16px; }
+  .search svg { position: absolute; left: 28px; top: 28px; pointer-events: none; }
+  .search input { width: 100%; height: 40px; padding: 0 12px 0 36px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); color: var(--fg); font: inherit; box-shadow: 0 1px 2px rgba(16, 24, 40, 0.05); }
+  .search input::placeholder { color: var(--dim); }
+  .list-head { display: flex; justify-content: space-between; padding: 0 16px 8px; font-size: 12px; font-weight: 500; color: var(--dim); text-transform: uppercase; letter-spacing: .04em; }
+  #list { list-style: none; margin: 0; padding: 0 8px 16px; overflow-y: auto; flex: 1; min-height: 0; }
+  #list button { width: 100%; min-height: 44px; display: flex; align-items: center; gap: 10px; padding: 6px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--fg-2); font-size: 13.5px; text-align: left; cursor: pointer; }
+  #list button:hover { background: var(--hover); }
+  #list button[aria-current="true"] { background: var(--brand-soft); color: var(--brand); font-weight: 600; }
+  #list .n { flex: none; width: 22px; font: 12px "JetBrains Mono", ui-monospace, monospace; color: var(--dim); }
+  #list .t { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .badge { flex: none; padding: 1px 7px; border-radius: 99px; background: var(--wait-soft); color: var(--wait); font-size: 11px; font-weight: 600; }
+
+  /* contenido */
+  main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 16px; padding: 24px 32px; overflow-y: auto; }
+  .bar { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px; }
+  .bar .head { flex: 1 1 320px; min-width: 0; }
+  .crumb { font-size: 13px; color: var(--dim); margin-bottom: 4px; }
+  h1 { margin: 0; font-size: 22px; line-height: 1.3; font-weight: 600; }
+  .tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .seg { display: inline-flex; padding: 3px; gap: 2px; background: #EAECF0; border-radius: 9px; }
+  .seg button { height: 34px; padding: 0 14px; border: 0; border-radius: 7px; background: transparent; color: #475467; font-size: 13px; font-weight: 500; cursor: pointer; }
+  .seg button[aria-pressed="true"] { background: var(--surface); color: var(--fg); box-shadow: 0 1px 2px rgba(16, 24, 40, 0.12); }
+  .nav { display: inline-flex; border: 1px solid var(--line-strong); border-radius: 8px; overflow: hidden; background: var(--surface); box-shadow: 0 1px 2px rgba(16, 24, 40, 0.05); }
+  .nav button { width: 40px; height: 38px; display: grid; place-items: center; border: 0; background: transparent; color: var(--fg-2); cursor: pointer; }
+  .nav button:hover { background: var(--hover); }
+  .nav span { display: grid; place-items: center; padding: 0 10px; border-inline: 1px solid var(--line); font-size: 13px; font-variant-numeric: tabular-nums; color: var(--fg-2); white-space: nowrap; }
+  .primary { height: 40px; display: inline-flex; align-items: center; gap: 8px; padding: 0 14px; border-radius: 8px; background: var(--brand); color: #fff; text-decoration: none; font-weight: 500; }
+  .primary:hover { background: #2B3080; }
+  .primary[hidden] { display: none; }
+
+  /* escenario: una tarjeta por panel, a la proporción del banner */
+  #stage { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+  .card { width: min(100%, calc((100vh - 330px) * var(--ar))); min-width: min(100%, 480px); margin: 0; padding: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); }
+  #stage.compare .card { width: min(100%, calc((100vh - 290px) / 2 * var(--ar))); padding: 10px 12px 12px; }
+  .card figcaption { display: flex; gap: 8px; margin-bottom: 8px; font-size: 13px; }
+  .card figcaption b { font-weight: 600; }
+  .card figcaption span { color: var(--dim); }
+  .frame { position: relative; width: 100%; aspect-ratio: var(--ar); border-radius: 8px; overflow: hidden; background: #0A0D2A; }
+  .frame iframe, .frame video { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: block; object-fit: cover; }
+  .frame .msg { position: absolute; inset: 0; display: grid; place-items: center; padding: 16px; text-align: center; color: #C9CDEB; }
+  .frame:fullscreen { border-radius: 0; }
+
+  .facts { margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+  .facts div { background: var(--surface); padding: 14px 16px; min-width: 0; }
+  .facts dt { font-size: 12px; font-weight: 500; color: var(--dim); margin-bottom: 4px; }
+  .facts dd { margin: 0; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .facts[hidden] { display: none; }
+  .keys { margin: 0; display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; color: var(--dim); }
+  .keys span { display: inline-flex; align-items: center; gap: 6px; }
+  kbd { min-width: 22px; padding: 1px 6px; text-align: center; background: var(--surface); border: 1px solid var(--line-strong); border-radius: 5px; color: var(--fg-2); font: 500 12px Inter, sans-serif; }
+
+  @media (max-width: 760px) {
+    body { overflow: auto; height: auto; }
+    .top { padding: 0 16px; }
+    .top .pill { display: none; }
+    .layout { flex-direction: column; }
+    aside { width: auto; max-height: 300px; border-right: 0; border-bottom: 1px solid var(--line); }
+    main { padding: 16px; overflow: visible; }
+    .card, #stage.compare .card { width: 100%; min-width: 0; }
+    .keys { display: none; }
+  }
 </style>
 </head>
 <body>
-<div id="stage"></div>
+<header class="top">
+  <img src="assets/stratis-logo.png" alt="Stratis">
+  <div class="sep"></div>
+  <div class="name">Biblioteca de banners</div>
+  <span class="pill" id="count"></span>
+</header>
 
-<div id="ui">
-  <header>
-    <button id="prev" title="Anterior (←)" aria-label="Banner anterior">‹</button>
-    <div class="t"><b id="title">…</b><span id="sub"></span></div>
-    <button id="next" title="Siguiente (→)" aria-label="Banner siguiente">›</button>
-    <button id="min" title="Contraer" aria-label="Contraer el panel">–</button>
-  </header>
-  <div class="body">
-    <div class="row" role="group" aria-label="Modo de vista">
-      <button data-mode="canvas" title="Réplica en canvas (1)">Canvas</button>
-      <button data-mode="compare" title="Réplica y original, uno encima del otro (2)">Comparar</button>
+<div class="layout">
+  <aside aria-label="Banners">
+    <div class="search">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#5D6679" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+      <input id="filter" type="search" placeholder="Buscar banner" aria-label="Buscar banner">
     </div>
-    <input id="filter" type="search" placeholder="Buscar banner…" aria-label="Buscar banner">
+    <div class="list-head"><span>Banners</span><span id="listCount"></span></div>
     <ul id="list"></ul>
-    <div class="foot"><span id="count"></span><span><a id="solo" target="_blank" rel="noopener">abrir solo ↗</a> · H esconde</span></div>
-  </div>
+  </aside>
+
+  <main>
+    <div class="bar">
+      <div class="head">
+        <div class="crumb">Banners / <span id="num"></span></div>
+        <h1 id="title">…</h1>
+      </div>
+      <div class="tools">
+        <div class="seg" role="group" aria-label="Modo de vista">
+          <button data-mode="canvas" title="Réplica en canvas (1)">Canvas</button>
+          <button data-mode="compare" title="Réplica y original, uno encima del otro (2)">Comparar</button>
+        </div>
+        <div class="nav">
+          <button id="prev" title="Anterior (←)" aria-label="Banner anterior"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></button>
+          <span id="pos"></span>
+          <button id="next" title="Siguiente (→)" aria-label="Banner siguiente"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg></button>
+        </div>
+        <a id="solo" class="primary" target="_blank" rel="noopener">Abrir solo
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></a>
+      </div>
+    </div>
+
+    <div id="stage"></div>
+
+    <dl class="facts" id="facts">
+      <div><dt>Carpeta</dt><dd id="fFolder"></dd></div>
+      <div><dt>Estado</dt><dd id="fState"></dd></div>
+      <div><dt>Técnica</dt><dd>Three.js en un canvas</dd></div>
+      <div><dt>Original</dt><dd id="fOrig"></dd></div>
+    </dl>
+
+    <p class="keys">
+      <span><kbd>←</kbd><kbd>→</kbd> Cambiar de banner</span>
+      <span><kbd>1</kbd> Canvas</span>
+      <span><kbd>2</kbd> Comparar</span>
+      <span><kbd>F</kbd> Pantalla completa</span>
+      <span><kbd>H</kbd> Mostrar u ocultar la lista</span>
+    </p>
+  </main>
 </div>
-<div id="show"><button title="Mostrar panel (H)">Banners</button></div>
 
 <script type="module">
 const { banners } = await (await fetch('banners.json', { cache: 'no-store' })).json();
 const $ = (s) => document.querySelector(s);
-const stage = $('#stage'), list = $('#list'), ui = $('#ui');
+const stage = $('#stage'), list = $('#list');
 const store = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
 let cur = 0, mode = 'canvas';
 
@@ -96,18 +173,24 @@ const done = (b) => !!b.project;
 const canvasUrl = (b) => `${b.project}/composition.html?play`;
 const videoUrl = (b) => `original/${encodeURIComponent(b.original)}`;
 
-function pane(kind, b) {
-  const el = document.createElement('div'); el.className = 'pane';
-  const tag = (t) => { const s = document.createElement('div'); s.className = 'tag'; s.textContent = t; el.appendChild(s); };
+// una tarjeta del escenario: etiqueta (en comparar) y el cuadro con la réplica o el video
+function pane(kind, b, caption) {
+  const fig = document.createElement('figure'); fig.className = 'card';
+  if (caption) {
+    const c = document.createElement('figcaption');
+    c.innerHTML = kind === 'canvas' ? '<b>Réplica</b><span>Canvas en vivo</span>' : '<b>Original</b><span>Video en loop</span>';
+    fig.appendChild(c);
+  }
+  const el = document.createElement('div'); el.className = 'frame'; fig.appendChild(el);
   const msg = (t) => { const s = document.createElement('div'); s.className = 'msg'; s.textContent = t; el.appendChild(s); };
   if (kind === 'canvas') {
-    if (done(b)) { const f = document.createElement('iframe'); f.src = canvasUrl(b); f.title = b.title; el.appendChild(f); tag('canvas'); }
+    if (done(b)) { const f = document.createElement('iframe'); f.src = canvasUrl(b); f.title = b.title; el.appendChild(f); }
     else msg('Pendiente: este banner todavía no tiene réplica en canvas.');
   } else {
-    if (b.original) { el.appendChild(loopVideo(b, () => msg('No se encontró el video original (revisa STRATIS_VIDEOS).'))); tag('original'); }
+    if (b.original) el.appendChild(loopVideo(b, () => msg('No se encontró el video original.')));
     else msg(b.note || 'Sin video original.');
   }
-  return el;
+  return fig;
 }
 
 // video original en loop continuo: se descarga completo (0.2–1.6 MB) antes de reproducir, así no depende de la red
@@ -141,58 +224,73 @@ function render() {
   stage.className = mode === 'compare' ? 'compare' : '';
   // un banner pendiente en modo canvas muestra el original
   const effective = mode === 'canvas' && !done(b) ? 'original' : mode;
-  if (effective === 'compare') { stage.append(pane('canvas', b), pane('original', b)); }
-  else stage.append(pane(effective, b));
+  if (effective === 'compare') stage.append(pane('canvas', b, true), pane('original', b, true));
+  else stage.append(pane(effective, b, effective !== mode));
   $('#title').textContent = b.title;
-  $('#sub').innerHTML = `${cur + 1} / ${banners.length} · ` + (done(b) ? `<span class="badge ok">hecho</span> ${b.project}` : '<span class="badge wait">pendiente</span>' + (effective !== mode ? ' · mostrando el original' : ''));
-  for (const btn of document.querySelectorAll('[data-mode]')) btn.classList.toggle('on', btn.dataset.mode === mode);
+  $('#num').textContent = String(cur + 1).padStart(2, '0');
+  $('#pos').textContent = `${cur + 1} de ${banners.length}`;
+  $('#facts').hidden = mode === 'compare';
+  $('#fFolder').textContent = b.project || '—';
+  $('#fState').textContent = done(b) ? 'Réplica terminada' : 'Pendiente · se muestra el original';
+  $('#fOrig').textContent = b.original ? b.original.replace(/\.mp4$/i, '') : 'Sin video original';
+  for (const btn of document.querySelectorAll('[data-mode]')) btn.setAttribute('aria-pressed', String(btn.dataset.mode === mode));
   const solo = $('#solo');
-  if (done(b)) { solo.href = canvasUrl(b); solo.style.visibility = ''; } else solo.style.visibility = 'hidden';
-  for (const li of list.children) li.classList.toggle('cur', Number(li.dataset.i) === cur);
-  list.querySelector('.cur')?.scrollIntoView({ block: 'nearest' });
+  if (done(b)) { solo.href = canvasUrl(b); solo.hidden = false; } else solo.hidden = true;
+  markCurrent();
+  list.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
   history.replaceState(null, '', `#${b.id}/${mode}`);
   store.set('banners:last', `${b.id}/${mode}`);
 }
 
+function markCurrent() {
+  for (const btn of list.querySelectorAll('button')) btn.setAttribute('aria-current', String(Number(btn.dataset.i) === cur));
+}
+
 function buildList() {
   const q = $('#filter').value.trim().toLowerCase();
-  list.replaceChildren(...banners.map((b, i) => {
+  const items = banners.map((b, i) => {
     if (q && !(b.title + ' ' + (b.project || '')).toLowerCase().includes(q)) return null;
-    const li = document.createElement('li'); li.dataset.i = i; li.tabIndex = 0;
-    li.innerHTML = `<span class="n">${i + 1}</span><span class="dot ${done(b) ? 'ok' : 'wait'}" title="${done(b) ? 'hecho' : 'pendiente'}"></span><span class="name"></span>`;
-    li.querySelector('.name').textContent = b.title;
-    li.onclick = () => go(i);
-    li.onkeydown = (e) => { if (e.key === 'Enter') go(i); };
+    const li = document.createElement('li');
+    const btn = document.createElement('button'); btn.dataset.i = i;
+    btn.innerHTML = `<span class="n">${String(i + 1).padStart(2, '0')}</span><span class="t"></span>` + (done(b) ? '' : '<span class="badge">pendiente</span>');
+    btn.querySelector('.t').textContent = b.title;
+    btn.title = b.title;
+    btn.onclick = () => go(i);
+    li.appendChild(btn);
     return li;
-  }).filter(Boolean));
+  }).filter(Boolean);
+  list.replaceChildren(...items);
+  $('#listCount').textContent = q ? `${items.length} de ${banners.length}` : String(banners.length);
   const n = banners.filter(done).length;
-  $('#count').textContent = `${n} hechos · ${banners.length - n} pendientes`;
-  for (const li of list.children) li.classList.toggle('cur', Number(li.dataset.i) === cur);
+  $('#count').textContent = n === banners.length ? `${n} réplicas` : `${n} de ${banners.length} réplicas`;
+  markCurrent();
 }
 
 const go = (i) => { cur = (i + banners.length) % banners.length; render(); };
 const setMode = (m) => { mode = m; render(); };
+const fullscreen = () => {
+  if (document.fullscreenElement) { document.exitFullscreen(); return; }
+  stage.querySelector('.frame')?.requestFullscreen?.().catch(() => {});
+};
 
 // selección inicial: la URL; si no hay, el último banner visto (siempre en canvas)
-const [hid, hmode] = (location.hash.slice(1) || (store.get('banners:last') || '').split('/')[0]).split('/');   // sin URL: último banner, en canvas
+const [hid, hmode] = (location.hash.slice(1) || (store.get('banners:last') || '').split('/')[0]).split('/');
 const found = banners.findIndex((b) => b.id === hid);
 if (found >= 0) cur = found;
 if (hmode === 'compare') mode = 'compare';                 // 'canvas' por defecto (también para enlaces viejos con 'original')
 
 $('#prev').onclick = () => go(cur - 1);
 $('#next').onclick = () => go(cur + 1);
-$('#min').onclick = () => { ui.classList.toggle('min'); $('#min').textContent = ui.classList.contains('min') ? '+' : '–'; };
 for (const btn of document.querySelectorAll('[data-mode]')) btn.onclick = () => setMode(btn.dataset.mode);
 $('#filter').oninput = buildList;
-const toggleUi = () => { ui.classList.toggle('hidden'); $('#show').classList.toggle('visible', ui.classList.contains('hidden')); };
-$('#show button').onclick = toggleUi;
 addEventListener('keydown', (e) => {
-  if (e.target.matches('input')) return;
+  if (e.target.matches('input') || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key === 'ArrowRight') go(cur + 1);
   else if (e.key === 'ArrowLeft') go(cur - 1);
   else if (e.key === '1') setMode('canvas');
   else if (e.key === '2') setMode('compare');
-  else if (e.key.toLowerCase() === 'h') toggleUi();
+  else if (e.key.toLowerCase() === 'f') fullscreen();
+  else if (e.key.toLowerCase() === 'h') document.body.classList.toggle('nolist');
 });
 addEventListener('hashchange', () => {
   const [id, m] = location.hash.slice(1).split('/');

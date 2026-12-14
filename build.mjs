@@ -2,6 +2,7 @@
 //   npm run build            -> dist/
 // Contenido de dist/:
 //   index.html, banners.json   el visor y su manifiesto
+//   assets/                    recursos del visor (logo de Stratis)
 //   original/                  los videos originales (copiados de ./original/)
 //   <proyecto>/                por cada banner con proyecto: composition.html y los archivos locales que carga
 //                              (data/, *.js, los .mjs que importa el navegador), sin node_modules, out, frames,
@@ -100,6 +101,7 @@ mkdirSync(DIST, { recursive: true });
 
 cpSync(join(ROOT, 'index.html'), join(DIST, 'index.html'));
 cpSync(join(ROOT, 'banners.json'), join(DIST, 'banners.json'));
+cpSync(join(ROOT, 'assets'), join(DIST, 'assets'), { recursive: true });
 
 const { banners } = JSON.parse(readFileSync(join(ROOT, 'banners.json'), 'utf8'));
 

@@ -9,15 +9,15 @@ cd marketing
 npm run preview        # http://localhost:4180/
 ```
 
-El visor (`index.html`) carga todos los proyectos sin levantarlos uno por uno. Lo que se ve en pantalla se controla desde un panel abajo a la izquierda:
-- **Lista** de los 31 banners con su estado: verde = hecho, ámbar = pendiente. Tiene un buscador.
+El visor (`index.html`) carga todos los proyectos sin levantarlos uno por uno. Tiene tema claro: barra superior con el logo de Stratis (`assets/stratis-logo.png`), la lista de banners a la izquierda y el banner con sus controles al centro.
+- **Lista** de los 31 banners, con buscador. Un banner sin réplica lleva la etiqueta "pendiente".
 - **Modos:**
   - **Canvas** (por defecto): la réplica en vivo.
   - **Comparar:** la réplica y el video original uno encima del otro, a la proporción del banner. El original corre en loop continuo: se descarga completo antes de reproducirse y, si se traba, se reanuda solo.
   - Un banner pendiente muestra su original.
-- **Teclado:** `←` `→` cambian de banner; `1` canvas, `2` comparar; `H` esconde el panel.
+- **Teclado:** `←` `→` cambian de banner; `1` canvas, `2` comparar; `F` pantalla completa; `H` muestra u oculta la lista.
 - **URL:** la selección queda en la URL (`#hex-grid/compare`), así que se puede compartir o recargar sin perderla. Si no hay selección en la URL, abre la última vista.
-- **abrir solo ↗** abre la composición sola en otra pestaña, donde aceptan sus parámetros (`?dim=…`, `?x3`, etc.).
+- **Abrir solo** abre la composición sola en otra pestaña, donde aceptan sus parámetros (`?dim=…`, `?x3`, etc.).
 
 Los **videos originales** viven en `original/` (versionados en el repo, con el mismo nombre de archivo que en `banners.json`). Si esa carpeta no existe, el servidor los lee de `STRATIS_VIDEOS`, por defecto `~/Downloads/Videos Stratis`:
 
