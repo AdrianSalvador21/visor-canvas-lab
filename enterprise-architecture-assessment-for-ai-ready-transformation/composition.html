@@ -1,0 +1,502 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ciudad Holográfica Loop</title>
+<!--
+  Réplica del banner "Enterprise Architecture Assessment For Ai-Ready Transformation" (ref/: cuadros del video original
+  de 8 s, 1302×478, 30 fps reales).
+  Ciudad holográfica de arquitectura vista desde arriba en diagonal: manzanas en rejilla con torres y bloques oscuros
+  translúcidos cuyas caras están hechas de líneas de barrido horizontales, aristas verticales punteadas, techos y
+  placas en el suelo rayados como peines, trazas largas de circuito sobre las calles y polvo de luz cian. La cámara se
+  desliza despacio hacia el fondo de la calle (el contenido baja hacia la izquierda, ~20 px/s) y la ciudad se va
+  rehaciendo: cada pieza aparece y se desvanece con su propia vida. Desenfoque tilt-shift: nítida la franja central,
+  borrosos arriba y abajo.
+  Loop determinista: cada pieza es un evento con nacimiento u y vida L; su tiempo local es τ = (t − u) mod DUR y avanza
+  con el mundo KP manzanas por loop (entero), así que las piezas siguen alineadas con la rejilla al dar la vuelta.
+  Cada carril de manzanas tiene su propia línea de tiempo sin solapes (una manzana no aloja dos piezas a la vez).
+  Dos piezas protagonistas siguen el ritmo medido: una torre alta a la izquierda del centro (visible de t ≈ 6.2 a 2.5,
+  cruzando el loop) y un grupo brillante a la derecha (sube entre t ≈ 4 y 7).
+  Capas: escena (bruma, líneas del suelo, profundidad tramada de las caras, caras oscuras que atenúan lo de atrás,
+  patrones y aristas) → 3 niveles de desenfoque mezclados según la altura en pantalla (tilt-shift) + resplandor →
+  fondo rgb(6,8,33) + saturación suave por canal hacia el pico medido (70,67,136).
+  Parámetros: ?play · ?t=2 · ?dur=8 · ?seed=11 · ?dim=1.2 (intensidad del contenido) · ?bloom=0.8 (resplandor) · ?x3 (vista aclarada como
+              ref/*-x3.png) · ?kp=1 (manzanas que avanza el mundo por loop, entero) · ?density=1 · ?blur=1 (tilt-shift)
+              ?focus=0.5 (centro de la franja nítida, 0 = arriba) · ?band=0.19 (media altura nítida) · ?haze=1
+              ?yaw=38 · ?pitch=45 · ?fov=17 · ?dist=9.5 (cámara) · ?life=1 (escala de la vida de las piezas)
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: #060828; overflow: hidden; }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+</style>
+<script type="importmap">{ "imports": { "three": "./node_modules/three/build/three.module.js" } }</script>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<script type="module">
+import * as THREE from 'three';
+THREE.ColorManagement.enabled = false;
+
+const Q = new URLSearchParams(location.search);
+const qn = (k, d) => (Q.has(k) ? Number(Q.get(k)) : d);
+const DUR = qn('dur', 8);
+const REF = { w: 1302, h: 478 };
+const SEED = qn('seed', 11), DENSITY = qn('density', 1), LIFE = qn('life', 1);
+const KP = Math.max(1, Math.round(qn('kp', 1)));      // manzanas que avanza el mundo por loop
+const SPEED = KP / DUR;                                // manzanas por segundo (la manzana mide 1 unidad)
+const BG = [6 / 255, 8 / 255, 33 / 255];               // fondo medido (zonas más oscuras del original, p2–p5)
+const SAT = [66 / 255, 62 / 255, 100 / 255];           // máximo por canal sobre el fondo (pico medido 70,67,136)
+
+// ---------- Azar determinista ----------
+function mulberry32(a) {
+  return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+const rnd = mulberry32(SEED);
+const range = (a, b) => a + (b - a) * rnd();
+const pick = (arr) => arr[Math.floor(rnd() * arr.length)];
+const bright = (lo, hi, pw = 2) => lo + (hi - lo) * Math.pow(rnd(), pw);   // la mayoría tenue, pocos brillantes
+
+// tintes medidos (luz sumada sobre el fondo, normalizada): cian, azul, violeta, morado
+const CYAN = [0.08, 0.42, 1.0], BLUE = [0.2, 0.22, 1.0], VIOLET = [0.38, 0.12, 1.0], PURPLE = [0.48, 0.14, 0.95];
+const faceTint = () => pick([BLUE, BLUE, CYAN, VIOLET, VIOLET, VIOLET, PURPLE]);   // las caras brillan azul/violeta; el cian queda en las líneas
+const tint = () => { const r = rnd(); return r < 0.58 ? CYAN : r < 0.86 ? BLUE : r < 0.96 ? VIOLET : PURPLE; };
+
+// ---------- Renderer, escena y cámara ----------
+const canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, preserveDrawingBuffer: !Q.has('play') });
+renderer.setPixelRatio(Q.has('play') ? Math.min(2, devicePixelRatio) : 1);
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(qn('fov', 17), REF.w / REF.h, 0.1, 200);
+{
+  // la calle (eje z) se aleja hacia arriba a la derecha; el eje x baja hacia la derecha (~29°, medido)
+  const yaw = (qn('yaw', 38) * Math.PI) / 180, pitch = (qn('pitch', 45) * Math.PI) / 180, R = qn('dist', 9.5);
+  camera.position.set(R * Math.cos(pitch) * Math.sin(yaw), R * Math.sin(pitch), R * Math.cos(pitch) * Math.cos(yaw));
+  camera.lookAt(0, 0, 0);
+  camera.updateMatrixWorld();
+}
+
+// Movimiento común de todas las piezas: tiempo local τ = (t − u) mod DUR, posición z + SPEED·(u + τ), alfa por vida.
+const U = { uT: { value: 0 }, uDur: { value: DUR }, uSpeed: { value: SPEED } };
+const EV = `
+  uniform float uT, uDur, uSpeed;
+  attribute vec4 aEv;                       // u (nacimiento), L (vida), entrada, salida
+  float evTau() { return mod(uT - aEv.x, uDur); }
+  float evAlpha(float tau) { return smoothstep(0.0, aEv.z, tau) * (1.0 - smoothstep(aEv.y - aEv.w, aEv.y, tau)) * step(tau, aEv.y); }
+  vec3 evMove(vec3 p, float tau) { p.z += uSpeed * (aEv.x + tau); return p; }`;
+
+const stats = {};
+
+// ---------- Geometría acumulada ----------
+// Caras de cajas (oscuras + patrón): posición, coordenadas locales (a lo ancho, a lo alto, en metros de mundo),
+// patrón (tipo, separación, ancho, gradiente), color·brillo, oscuridad, evento.
+const FP = [], FL = [], FPat = [], FC = [], FD = [], FE = [], FI = [];
+function face(p, l, pat, c, b, dark, ev) {
+  const n = FP.length / 3;
+  for (let k = 0; k < 4; k++) { FP.push(...p[k]); FL.push(...l[k]); FPat.push(...pat); FC.push(c[0] * b, c[1] * b, c[2] * b); FD.push(dark); FE.push(...ev); }
+  FI.push(n, n + 1, n + 2, n, n + 2, n + 3);
+}
+// patrón: [tipo, separación, ancho de línea, gradiente]; tipo 0 = nada, 1 = líneas horizontales (en v),
+// 2 = líneas en u (peine), 3 = cuadrícula de puntos, 4 = líneas en v punteadas
+const NOPAT = [0, 1, 0, 0];
+// caja con base en (x0..x1, z0..z1), y de ya a yb
+function box(x0, x1, z0, z1, ya, yb, ev, o) {
+  const h = yb - ya, c = o.c, b = o.b;
+  const sides = [
+    [[x0, ya, z1], [x1, ya, z1], [x1, yb, z1], [x0, yb, z1], x1 - x0],   // frente (+z)
+    [[x1, ya, z0], [x0, ya, z0], [x0, yb, z0], [x1, yb, z0], x1 - x0],   // atrás
+    [[x1, ya, z1], [x1, ya, z0], [x1, yb, z0], [x1, yb, z1], z1 - z0],   // +x
+    [[x0, ya, z0], [x0, ya, z1], [x0, yb, z1], [x0, yb, z0], z1 - z0],   // −x
+  ];
+  for (const s of sides) {
+    const w = s[4], pat = rnd() < o.scan ? [rnd() < 0.35 ? 4 : 1, o.sp, o.lw, o.grad * (rnd() < 0.5 ? 1 : -1)] : NOPAT;
+    face(s.slice(0, 4), [[0, 0], [w, 0], [w, h], [0, h]], pat, c, b * range(0.6, 1.2), o.dark, ev);
+  }
+  // techo
+  const tp = o.top || NOPAT;
+  face([[x0, yb, z1], [x1, yb, z1], [x1, yb, z0], [x0, yb, z0]], [[0, 0], [x1 - x0, 0], [x1 - x0, z1 - z0], [0, z1 - z0]], tp, o.ctop || c, o.btop ?? b, o.dark * 0.9, ev);
+  // aristas: verticales (punteadas o lisas), contorno del techo y de la base
+  const vb = o.edge;
+  for (const [x, z] of [[x0, z0], [x1, z0], [x1, z1], [x0, z1]]) if (rnd() < 0.85) line([x, ya, z], [x, yb, z], ev, 0.004, vb * range(0.5, 1.1), c, rnd() < 0.65 ? 0.022 : 0);
+  const T = [[x0, yb, z0], [x1, yb, z0], [x1, yb, z1], [x0, yb, z1]];
+  for (let k = 0; k < 4; k++) if (rnd() < 0.8) line(T[k], T[(k + 1) % 4], ev, 0.004, vb * range(0.7, 1.3), c, 0);
+  const B = [[x0, ya, z0], [x1, ya, z0], [x1, ya, z1], [x0, ya, z1]];
+  for (let k = 0; k < 4; k++) if (rnd() < 0.5) line(B[k], B[(k + 1) % 4], ev, 0.004, vb * 0.5, c, 0);
+}
+
+// Líneas (cintas que miran a la cámara): extremos, ancho, brillo, color, separación de puntos (0 = lisa)
+const LA = [], LB = [], LS = [], LE = [], LW = [], LC = [], LDot = [], LEv = [], LIg = [], LIt = [];
+function line(a, b, ev, w, br, c, dot) {
+  const n = LA.length / 3, len = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+  for (const [s, e] of [[-1, 0], [1, 0], [1, 1], [-1, 1]]) { LA.push(...a); LB.push(...b); LS.push(s); LE.push(e * len); LW.push(w); LC.push(c[0] * br, c[1] * br, c[2] * br); LDot.push(dot); LEv.push(...ev); }
+  // las del suelo van antes de las caras oscuras (se ven atenuadas a través de ellas); las elevadas, después con profundidad
+  (a[1] < 0.01 && b[1] < 0.01 ? LIg : LIt).push(n, n + 1, n + 2, n, n + 2, n + 3);
+}
+// partículas (cuadrados que miran a la cámara)
+const SP = [], SO = [], SC = [], SEv = [], SI = [];
+function spark(p, s, br, c, ev) {
+  const n = SP.length / 3;
+  for (const [ox, oy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) { SP.push(...p); SO.push(ox * s, oy * s); SC.push(c[0] * br, c[1] * br, c[2] * br); SEv.push(...ev); }
+  SI.push(n, n + 1, n + 2, n, n + 2, n + 3);
+}
+
+// ---------- Ciudad ----------
+// Región visible del suelo (en manzanas) con margen; la rejilla de manzanas es de 1×1 con calles de ancho STREET.
+const XR = [-8, 6], ZR = [-8, 7], STREET = 0.14;
+const ev = (u, L) => { const fi = Math.min(L * 0.3, range(0.5, 1.1)), fo = Math.min(L * 0.3, range(0.5, 1.1)); return [u, L, fi, fo]; };
+// Carril = columna de manzanas en x con la misma z mod KP. Su historia es una sola línea de tiempo U; el evento en U
+// se dibuja en la manzana z = r − n·KP con u = U − n·DUR (n = floor(U/DUR)), equivalente por la periodicidad del loop.
+let pieces = 0;
+const tally = {};
+for (let x = XR[0]; x <= XR[1]; x++) for (let r = 0; r < KP; r++) {
+  const nMin = Math.floor((r - ZR[1]) / KP) - 1, nMax = Math.ceil((r - ZR[0]) / KP) + 2;
+  let Ut = nMin * DUR + rnd() * 3;
+  while (Ut < (nMax + 1) * DUR) {
+    const L = range(2.6, 6.5) * LIFE, n = Math.floor(Ut / DUR), u = Ut - n * DUR, zc = r - n * KP;
+    const e = ev(u, L);
+    lot(x, zc, e);
+    pieces++;
+    Ut += L + range(0.1, 1.3) / DENSITY;
+  }
+}
+stats.pieces = pieces;
+
+// contenido de una manzana con centro (x, z) en coordenadas de mundo (antes del avance)
+function lot(cx, cz, e) {
+  const half = 0.5 - STREET / 2;
+  const r = rnd();
+  const kind = r < 0.1 ? 'torre' : r < 0.72 ? 'bloques' : r < 0.86 ? 'placas' : 'trazas';
+  tally[kind] = (tally[kind] || 0) + 1;
+  // la manzana se parte en 1, 2 o 4 subparcelas; cada una con su pieza
+  const nx = pick([1, 1, 1, 2]), nz = pick([1, 1, 1, 2]), gap = 0.035;
+  const cw = (2 * half - gap * (nx - 1)) / nx, cd = (2 * half - gap * (nz - 1)) / nz;
+  const hatch = (b) => [rnd() < 0.5 ? 2 : 1, range(0.026, 0.045), range(0.18, 0.3), 0];
+  const towerCell = kind === 'torre' ? [Math.floor(rnd() * nx), Math.floor(rnd() * nz)] : null;
+  for (let i = 0; i < nx; i++) for (let j = 0; j < nz; j++) {
+    const ax = cx - half + i * (cw + gap), az = cz - half + j * (cd + gap);
+    const fw = rnd() < 0.55 ? 1 : range(0.55, 0.95), fd = rnd() < 0.55 ? 1 : range(0.55, 0.95);
+    const w = cw * fw, d = cd * fd, x0 = ax + rnd() * (cw - w), z0 = az + rnd() * (cd - d), c = faceTint(), hot = rnd() < 0.12 ? range(1.4, 2) : 1;
+    const isTower = towerCell && towerCell[0] === i && towerCell[1] === j;
+    const q = rnd();
+    if (isTower || (kind === 'bloques' && q < 0.9) || (kind === 'placas' && q < 0.25)) {
+      const h = isTower ? range(1.2, 3.2) : kind === 'placas' ? range(0.03, 0.12) : Math.pow(rnd(), 1.8) * 0.8 + 0.04;
+      const tw = isTower ? Math.min(cw, Math.max(w * 0.8, range(0.45, 0.8))) : w, td = isTower ? Math.min(cd, Math.max(d * 0.8, range(0.45, 0.8))) : d;
+      const bx = isTower ? ax + rnd() * (cw - tw) : x0, bz = isTower ? az + rnd() * (cd - td) : z0;
+      box(bx, bx + tw, bz, bz + td, 0, h, e, {
+        c, b: bright(0.2, 0.9) * hot, dark: range(0.75, 0.94), scan: isTower ? 0.85 : 0.6, sp: range(0.036, 0.055), lw: range(0.16, 0.26), grad: range(0.6, 1.0),
+        edge: bright(0.5, 1.8), top: rnd() < 0.45 ? hatch() : NOPAT, btop: bright(0.12, 0.55),
+      });
+      if (rnd() < 0.25) {                                // remate escalonado encima
+        const sw = tw * range(0.4, 0.8), sd = td * range(0.4, 0.8), sx = bx + rnd() * (tw - sw), sz = bz + rnd() * (td - sd), sh = Math.max(0.03, h * range(0.1, 0.35));
+        box(sx, sx + sw, sz, sz + sd, h, h + sh, e, { c: tint(), b: bright(0.25, 0.9), dark: 0.6, scan: 0.7, sp: range(0.028, 0.04), lw: 0.22, grad: 0.3, edge: bright(0.5, 1.4), top: hatch(), btop: bright(0.15, 0.6) });
+      }
+    } else if (kind === 'placas' || (kind === 'bloques' && q < 0.9)) {
+      // placa rayada en el suelo (peine) con marco
+      const y = 0.004;
+      face([[x0, y, z0 + d], [x0 + w, y, z0 + d], [x0 + w, y, z0], [x0, y, z0]], [[0, 0], [w, 0], [w, d], [0, d]], hatch(), c, bright(0.12, 0.6), 0, e);
+      const P = [[x0, y, z0], [x0 + w, y, z0], [x0 + w, y, z0 + d], [x0, y, z0 + d]];
+      for (let k = 0; k < 4; k++) if (rnd() < 0.6) line(P[k], P[(k + 1) % 4], e, 0.004, bright(0.4, 1.3), c, rnd() < 0.3 ? 0.03 : 0);
+    }
+  }
+  // trazas de circuito dentro de la manzana (muchas en 'trazas')
+  const nt = kind === 'trazas' ? 5 + Math.floor(rnd() * 8) : 1 + Math.floor(rnd() * 4);
+  for (let i = 0; i < nt; i++) {
+    const alongZ = rnd() < 0.5, y = rnd() < 0.8 ? 0.003 : range(0.02, 0.3), a = range(-half, half), L0 = range(-half, half), L1 = range(-half, half);
+    const p = alongZ ? [[cx + a, y, cz + Math.min(L0, L1)], [cx + a, y, cz + Math.max(L0, L1)]] : [[cx + Math.min(L0, L1), y, cz + a], [cx + Math.max(L0, L1), y, cz + a]];
+    line(p[0], p[1], e, 0.004, bright(0.3, 1.4), tint(), rnd() < 0.35 ? 0.03 : 0);
+  }
+}
+
+// ---------- Piezas protagonistas (siguen el ritmo medido del original) ----------
+// Punto del suelo bajo una posición de pantalla (NDC, en el cuadro de referencia) y su manzana en el instante t*:
+// la pieza se ve ahí en t* si su z de mundo es z − SPEED·t* (redondeada a la rejilla).
+const groundAt = (sx, sy) => { const v = new THREE.Vector3(sx, sy, 0.5).unproject(camera).sub(camera.position).normalize(); return camera.position.clone().addScaledVector(v, -camera.position.y / v.y); };
+const lotAt = (sx, sy, tStar) => { const g = groundAt(sx, sy); return [Math.round(g.x), Math.round(g.z - SPEED * tStar)]; };
+{
+  // torre alta a la izquierda del centro: visible de t ≈ 6.3 a t ≈ 2.4 (cruza el loop), se desvanece en ~0.7 s (medido)
+  const [cx, cz] = lotAt(-0.16, -0.3, 0.5), e = [6.2, 4.3, 0.8, 0.7];
+  box(cx - 0.3, cx + 0.3, cz - 0.3, cz + 0.3, 0, 3.4, e, { c: VIOLET, b: 0.6, dark: 0.9, scan: 1, sp: 0.045, lw: 0.2, grad: 0.8, edge: 1.1, top: [3, 0.06, 0.25, 0], ctop: CYAN, btop: 0.7 });
+  // grupo brillante abajo a la derecha: el original sube de brillo ahí entre t ≈ 4.3 y 6.7 (tabla de parches)
+  const [bx, bz] = lotAt(0.45, -0.2, 5.5), e2 = [3.9, 3.4, 0.9, 0.9];
+  for (const [dx, dz, h, c] of [[0, 0, 0.12, VIOLET], [1, 0, 0.3, BLUE], [0, -1, 0.06, VIOLET], [1, -1, 0.5, BLUE], [-1, 0, 0.2, BLUE]]) {
+    const x = bx + dx, z = bz + dz;
+    box(x - 0.42, x + 0.42, z - 0.42, z + 0.42, 0, h, e2, { c, b: range(0.4, 0.6), dark: 0.75, scan: 0.9, sp: 0.04, lw: 0.22, grad: 0.4, edge: 1.5, top: [2, 0.04, 0.25, 0], btop: range(0.5, 0.8) });
+  }
+}
+
+// Trazas largas por las calles (las líneas que cruzan todo el cuadro), a nivel del suelo o elevadas
+for (let i = 0; i < Math.round(800 * DENSITY); i++) {
+  const alongZ = rnd() < 0.55, u = rnd() * DUR, L = range(2.5, 7) * LIFE, e = ev(u, Math.min(L, DUR - 0.2));
+  const y = rnd() < 0.6 ? 0.003 : range(0.05, 0.9), len = range(1.5, 9);
+  const lane = Math.round(range(XR[0], XR[1])) + 0.5 + (rnd() < 0.5 ? range(-0.06, 0.06) : range(-0.45, 0.45));
+  const zb = Math.round(range(ZR[0] - KP * 2, ZR[1])) + 0.5 + (rnd() < 0.6 ? range(-0.06, 0.06) : range(-0.45, 0.45));
+  const s = range(-len, 0);
+  const p = alongZ ? [[lane, y, zb + s], [lane, y, zb + s + len]] : [[lane + s, y, zb], [lane + s + len, y, zb]];
+  line(p[0], p[1], e, 0.003, bright(0.3, 2.1, 2.5), tint(), rnd() < 0.25 ? 0.025 : 0);
+}
+// haces de líneas paralelas (pistas de datos) sobre las calles y techos
+for (let i = 0; i < Math.round(380 * DENSITY); i++) {
+  const alongZ = rnd() < 0.5, u = rnd() * DUR, L = range(2.5, 6.5) * LIFE, e = ev(u, Math.min(L, DUR - 0.2));
+  const y = rnd() < 0.7 ? 0.003 : range(0.05, 0.8), len = range(0.4, 2.5), nl = 3 + Math.floor(rnd() * 7), gp = range(0.012, 0.03);
+  const a0 = Math.round(range(XR[0], XR[1])) + range(-0.5, 0.5), b0 = Math.round(range(ZR[0] - KP * 2, ZR[1])) + range(-0.5, 0.5), c = tint(), br = bright(0.2, 1.1);
+  for (let k = 0; k < nl; k++) {
+    const o = k * gp, l = len * range(0.7, 1);
+    const p = alongZ ? [[a0 + o, y, b0], [a0 + o, y, b0 + l]] : [[a0, y, b0 + o], [a0 + l, y, b0 + o]];
+    line(p[0], p[1], e, 0.004, br * range(0.6, 1.1), c, rnd() < 0.2 ? 0.025 : 0);
+  }
+}
+// polvo de luz cian
+for (let i = 0; i < Math.round(5000 * DENSITY); i++) {
+  const u = rnd() * DUR, L = range(1.5, 5), e = ev(u, Math.min(L, DUR - 0.2));
+  const p = [range(XR[0], XR[1]), Math.pow(rnd(), 2) * 1.6, range(ZR[0] - KP * 2, ZR[1]) - u * SPEED];
+  const big = rnd() < 0.04;
+  spark(p, big ? range(0.012, 0.02) : range(0.003, 0.007), big ? range(0.4, 0.9) : bright(0.15, 1.3, 3), rnd() < 0.75 ? CYAN : VIOLET, e);
+}
+stats.tipos = tally;
+
+// ---------- Materiales ----------
+const faceGeo = new THREE.BufferGeometry();
+faceGeo.setAttribute('position', new THREE.Float32BufferAttribute(FP, 3));
+faceGeo.setAttribute('aL', new THREE.Float32BufferAttribute(FL, 2));
+faceGeo.setAttribute('aPat', new THREE.Float32BufferAttribute(FPat, 4));
+faceGeo.setAttribute('aC', new THREE.Float32BufferAttribute(FC, 3));
+faceGeo.setAttribute('aDark', new THREE.Float32BufferAttribute(FD, 1));
+faceGeo.setAttribute('aEv', new THREE.Float32BufferAttribute(FE, 4));
+faceGeo.setIndex(FI);
+const FACE_VS = EV + `
+  attribute vec2 aL; attribute vec4 aPat; attribute vec3 aC; attribute float aDark;
+  varying vec2 vL; varying vec4 vPat; varying vec3 vC; varying float vA, vDark, vH;
+  void main() {
+    float tau = evTau(); vA = evAlpha(tau);
+    vec3 p = evMove(position, tau);
+    vL = aL; vPat = aPat; vC = aC; vDark = aDark; vH = aL.y;
+    gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
+  }`;
+// caras oscuras: oscurecen lo que hay detrás (destino × (1 − α)) de forma continua durante la entrada y la salida
+const darkMat = new THREE.ShaderMaterial({
+  uniforms: { ...U }, vertexShader: FACE_VS, side: THREE.DoubleSide,
+  fragmentShader: `varying float vA, vDark; void main() { if (vA < 0.002) discard; gl_FragColor = vec4(0.0, 0.0, 0.0, vA * vDark); }`,
+  transparent: true, depthWrite: false, depthTest: true, depthFunc: THREE.LessEqualDepth,
+  blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.ZeroFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
+});
+// profundidad de las caras (solo profundidad, sin color): tapa líneas y patrones de atrás. Mientras la pieza aparece o se
+// desvanece se escribe con un tramado fijo en pantalla (oclusión parcial continua, sin saltos al cruzar un umbral).
+const depthMat = new THREE.ShaderMaterial({
+  uniforms: { ...U }, vertexShader: FACE_VS, side: THREE.DoubleSide, colorWrite: false, depthWrite: true, depthTest: true,
+  fragmentShader: `varying float vA; float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+    void main() { if (vA < 0.1 + 0.8 * hash(gl_FragCoord.xy * 0.731)) discard; gl_FragColor = vec4(0.0); }`,
+});
+// patrón de las caras (líneas de barrido, peines, puntos): aditivo, con prueba de profundidad (misma geometría: LessEqual)
+const patMat = new THREE.ShaderMaterial({
+  uniforms: { ...U }, vertexShader: FACE_VS, side: THREE.DoubleSide,
+  fragmentShader: `
+    varying vec2 vL; varying vec4 vPat; varying vec3 vC; varying float vA, vH;
+    // franja de líneas a lo largo de q con separación sp y ancho relativo lw; se conserva la energía bajo 1 px
+    float stripes(float q, float sp, float lw) {
+      float d = abs(fract(q / sp) - 0.5) * sp, px = fwidth(q), w = lw * sp * 0.5;
+      float ww = max(w, px * 0.7);
+      return (w / ww) * (1.0 - smoothstep(ww * 0.5, ww, d));
+    }
+    void main() {
+      float k = vPat.x; if (k < 0.5 || vA < 0.002) discard;
+      float s;
+      if (k < 1.5) s = stripes(vL.y, vPat.y, vPat.z);
+      else if (k < 2.5) s = stripes(vL.x, vPat.y, vPat.z);
+      else if (k < 3.5) s = stripes(vL.x, vPat.y, vPat.z) * stripes(vL.y, vPat.y, vPat.z) * 3.0;
+      else s = stripes(vL.y, vPat.y, vPat.z) * stripes(vL.x, vPat.y * 0.7, 0.5) * 1.8;
+      float g = vPat.w;                                   // gradiente vertical: más brillo arriba (g>0) o abajo (g<0)
+      float hh = clamp(vH / 2.5, 0.0, 1.0);
+      float grad = g >= 0.0 ? mix(1.0 - g, 1.0, hh) : mix(1.0, 1.0 + g, hh);
+      gl_FragColor = vec4(vC * s * vA * grad, 1.0);
+    }`,
+  transparent: true, depthWrite: false, depthTest: true, depthFunc: THREE.LessEqualDepth, blending: THREE.AdditiveBlending,
+});
+const lineGeo = new THREE.BufferGeometry();
+lineGeo.setAttribute('position', new THREE.Float32BufferAttribute(LA, 3));
+lineGeo.setAttribute('aEnd', new THREE.Float32BufferAttribute(LB, 3));
+lineGeo.setAttribute('aSide', new THREE.Float32BufferAttribute(LS, 1));
+lineGeo.setAttribute('aS', new THREE.Float32BufferAttribute(LE, 1));
+lineGeo.setAttribute('aW', new THREE.Float32BufferAttribute(LW, 1));
+lineGeo.setAttribute('aC', new THREE.Float32BufferAttribute(LC, 3));
+lineGeo.setAttribute('aDot', new THREE.Float32BufferAttribute(LDot, 1));
+lineGeo.setAttribute('aEv', new THREE.Float32BufferAttribute(LEv, 4));
+lineGeo.setIndex(LIg.concat(LIt));
+const lineMatOf = (depth) => new THREE.ShaderMaterial({
+  uniforms: { ...U, uPxW: { value: 0.001 } },
+  vertexShader: EV + `
+    uniform float uPxW;
+    attribute vec3 aEnd, aC; attribute float aSide, aS, aW, aDot;
+    varying float vV, vS, vDot; varying vec3 vCol;
+    void main() {
+      float tau = evTau(), al = evAlpha(tau);
+      vec3 a = evMove(position, tau), b = evMove(aEnd, tau);
+      float len = max(length(b - a), 1e-5);
+      vec3 p = mix(a, b, aS / len);
+      vec3 toCam = cameraPosition - p; float dist = length(toCam);
+      vec3 n = normalize(cross(b - a, toCam));
+      float w = max(aW, uPxW * dist);                       // nunca más delgada que ~1 px (y se atenúa en proporción)
+      p += n * aSide * w * 0.5 + toCam / dist * 0.012;       // un poco hacia la cámara: no pelea con las caras
+      vCol = aC * al * (aW / w); vV = aSide; vS = aS; vDot = aDot;
+      gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
+    }`,
+  fragmentShader: `
+    varying float vV, vS, vDot; varying vec3 vCol;
+    void main() {
+      float d = min(abs(vV), 1.0), k = 1.0 - d * d;
+      if (vDot > 0.0) { float f = abs(fract(vS / vDot) - 0.5) * vDot, px = fwidth(vS); float ww = max(vDot * 0.22, px * 0.7); k *= (vDot * 0.22 / ww) * (1.0 - smoothstep(ww * 0.5, ww, f)) * 2.2; }
+      gl_FragColor = vec4(max(vCol, 0.0) * k, 1.0);
+    }`,
+  transparent: true, depthWrite: false, depthTest: depth, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+});
+const lineMat = lineMatOf(true), lineMatG = lineMatOf(false);
+lineMatG.uniforms = lineMat.uniforms;
+const sparkGeo = new THREE.BufferGeometry();
+sparkGeo.setAttribute('position', new THREE.Float32BufferAttribute(SP, 3));
+sparkGeo.setAttribute('aO', new THREE.Float32BufferAttribute(SO, 2));
+sparkGeo.setAttribute('aC', new THREE.Float32BufferAttribute(SC, 3));
+sparkGeo.setAttribute('aEv', new THREE.Float32BufferAttribute(SEv, 4));
+sparkGeo.setIndex(SI);
+const sparkMat = new THREE.ShaderMaterial({
+  uniforms: { ...U, uPxW: lineMat.uniforms.uPxW },
+  vertexShader: EV + `
+    uniform float uPxW; attribute vec2 aO; attribute vec3 aC; varying vec2 vO; varying vec3 vCol;
+    void main() {
+      float tau = evTau(); vec3 p = evMove(position, tau);
+      vec4 mv = viewMatrix * vec4(p, 1.0);
+      float s = length(aO), dist = -mv.z, smin = uPxW * dist * 1.2, sz = max(s, smin);
+      mv.xy += aO / max(s, 1e-6) * sz;
+      vO = aO / max(s, 1e-6); vCol = aC * evAlpha(tau) * (s * s) / (sz * sz);
+      gl_Position = projectionMatrix * mv;
+    }`,
+  fragmentShader: `varying vec2 vO; varying vec3 vCol; void main() { float r = length(vO); gl_FragColor = vec4(vCol * max(0.0, 1.0 - r * r) * 2.6, 1.0); }`,
+  transparent: true, depthWrite: false, depthTest: true, blending: THREE.AdditiveBlending,
+});
+// Orden: bruma → líneas y polvo del suelo → caras oscuras (tapan y oscurecen lo de atrás) → patrones → líneas otra vez no
+// (las líneas se dibujan antes que las caras, pero con prueba de profundidad las caras de enfrente no se mezclan después;
+//  por eso las líneas van DESPUÉS de las caras oscuras con prueba de profundidad: las de atrás quedan ocultas).
+const hazeMat = new THREE.ShaderMaterial({
+  uniforms: { uHaze: { value: qn('haze', 1) } },
+  vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: `uniform float uHaze; varying vec2 vUv;
+    void main() { float y = vUv.y; vec3 h = vec3(0.002, 0.002, 0.014) * (0.85 + 0.45 * smoothstep(0.55, 1.0, y)); gl_FragColor = vec4(h * uHaze, 1.0); }`,
+  depthTest: false, depthWrite: false,
+});
+const hazeMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), hazeMat); hazeMesh.frustumCulled = false; hazeMesh.renderOrder = 0; scene.add(hazeMesh);
+const mDepth = new THREE.Mesh(faceGeo, depthMat); mDepth.renderOrder = 0.9;
+const mDark = new THREE.Mesh(faceGeo, darkMat); mDark.renderOrder = 1;
+const mPat = new THREE.Mesh(faceGeo, patMat); mPat.renderOrder = 2;
+const lineGeoG = lineGeo.clone(); lineGeoG.setDrawRange(0, LIg.length); lineGeo.setDrawRange(LIg.length, LIt.length);
+const mLineG = new THREE.Mesh(lineGeoG, lineMatG); mLineG.renderOrder = 0.5;
+const mLine = new THREE.Mesh(lineGeo, lineMat); mLine.renderOrder = 3;
+const mSpark = new THREE.Mesh(sparkGeo, sparkMat); mSpark.renderOrder = 4;
+mSpark.renderOrder = 0.6; sparkMat.depthTest = false;
+for (const m of [mLineG, mDepth, mDark, mPat, mLine, mSpark]) { m.frustumCulled = false; scene.add(m); }
+stats.faces = FI.length / 6; stats.lineasSuelo = LIg.length / 6; stats.lineasAltas = LIt.length / 6; stats.sparks = SI.length / 6;
+
+// ---------- Posproceso: tilt-shift + fondo + saturación ----------
+const rtOpts = { type: THREE.HalfFloatType, depthBuffer: false };
+const rtScene = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
+const rtA = [0, 1, 2].map(() => new THREE.WebGLRenderTarget(1, 1, rtOpts)), rtB = [0, 1, 2].map(() => new THREE.WebGLRenderTarget(1, 1, rtOpts));
+const quadScene = new THREE.Scene(), quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const quadMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2)); quadScene.add(quadMesh);
+const VS = `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
+const downMat = new THREE.ShaderMaterial({
+  uniforms: { tSrc: { value: null }, uTx: { value: new THREE.Vector2() } }, vertexShader: VS,
+  fragmentShader: `uniform sampler2D tSrc; uniform vec2 uTx; varying vec2 vUv;
+    void main() { vec3 c = vec3(0.0); for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) c += texture2D(tSrc, vUv + (vec2(i, j) - 1.5) * uTx).rgb; gl_FragColor = vec4(c / 16.0, 1.0); }`,
+});
+const blurMat = new THREE.ShaderMaterial({
+  uniforms: { tSrc: { value: null }, uDir: { value: new THREE.Vector2() } }, vertexShader: VS,
+  fragmentShader: `uniform sampler2D tSrc; uniform vec2 uDir; varying vec2 vUv;
+    void main() { vec3 acc = vec3(0.0); float ws = 0.0;
+      for (int i = -8; i <= 8; i++) { float f = float(i), w = exp(-f * f / 6.0); acc += texture2D(tSrc, vUv + uDir * f).rgb * w; ws += w; }
+      gl_FragColor = vec4(acc / ws, 1.0); }`,
+});
+const compMat = new THREE.ShaderMaterial({
+  uniforms: { tSharp: { value: null }, tB0: { value: null }, tB1: { value: null }, tB2: { value: null }, uPx: { value: new THREE.Vector2() },
+    uDim: { value: qn('dim', 1.2) }, uBlur: { value: qn('blur', 1) }, uBloom: { value: qn('bloom', 0.8) }, uFocus: { value: qn('focus', 0.5) }, uBand: { value: qn('band', 0.19) },
+    uBG: { value: new THREE.Vector3(...BG) }, uSat: { value: new THREE.Vector3(...SAT) }, uX3: { value: Q.has('x3') ? 1 : 0 } },
+  vertexShader: VS,
+  fragmentShader: `
+    uniform sampler2D tSharp, tB0, tB1, tB2; uniform vec2 uPx; uniform float uDim, uBlur, uBloom, uFocus, uBand, uX3; uniform vec3 uBG, uSat; varying vec2 vUv;
+    float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+    void main() {
+      // nitidez medida por bandas: franja nítida en y ≈ 0.30–0.69 (desde arriba), arriba y abajo tan borrosos como el máximo
+      float yd = abs((1.0 - vUv.y) - uFocus);
+      float k = min(0.5 + smoothstep(uBand * 0.85, uBand * 2.0, yd) * 1.7, 3.0) * uBlur;   // ni la franja nítida es del todo nítida (video comprimido); 0 nítido … 3 muy borroso
+      vec2 o = uPx * 0.8;
+      vec3 s = texture2D(tSharp, vUv).rgb * 0.5 + 0.125 * (texture2D(tSharp, vUv + vec2(o.x, 0.0)).rgb + texture2D(tSharp, vUv - vec2(o.x, 0.0)).rgb + texture2D(tSharp, vUv + vec2(0.0, o.y)).rgb + texture2D(tSharp, vUv - vec2(0.0, o.y)).rgb);
+      vec3 b0 = texture2D(tB0, vUv).rgb, b1 = texture2D(tB1, vUv).rgb, b2 = texture2D(tB2, vUv).rgb;
+      vec3 c = k < 1.0 ? mix(s, b0, k) : k < 2.0 ? mix(b0, b1, k - 1.0) : mix(b1, b2, min(k - 2.0, 1.0));
+      c += uBloom * b2;                                                  // resplandor suave (el original brilla alrededor de los grupos)
+      c *= uDim;
+      vec3 col = uBG + uSat * (1.0 - exp(-c / uSat));                  // saturación suave por canal hacia el pico medido
+      if (uX3 > 0.5) col = clamp(vec3(col.r * 3.0, col.g * 3.0, (col.b - 30.0 / 255.0) * 2.5 + 30.0 / 255.0), 0.0, 1.0);   // = ref/*-x3.png
+      col += (hash(gl_FragCoord.xy) - 0.5) / 255.0;
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+});
+const pass = (mat, target) => { quadMesh.material = mat; renderer.setRenderTarget(target); renderer.render(quadScene, quadCam); };
+
+// ---------- Tiempo ----------
+function seek(sec) {
+  U.uT.value = ((sec % DUR) + DUR) % DUR;
+  renderer.setRenderTarget(rtScene); renderer.setClearColor(0x000000, 1); renderer.clear(); renderer.render(scene, camera);
+  // tres niveles de desenfoque: 1/2, 1/4 y 1/8 de resolución, cada uno gaussiano separable
+  let src = rtScene;
+  for (let i = 0; i < 3; i++) {
+    downMat.uniforms.tSrc.value = src.texture; downMat.uniforms.uTx.value.set(1 / src.width, 1 / src.height); pass(downMat, rtA[i]);
+    blurMat.uniforms.tSrc.value = rtA[i].texture; blurMat.uniforms.uDir.value.set(1 / rtA[i].width, 0); pass(blurMat, rtB[i]);
+    blurMat.uniforms.tSrc.value = rtB[i].texture; blurMat.uniforms.uDir.value.set(0, 1 / rtA[i].height); pass(blurMat, rtA[i]);
+    src = rtA[i];
+  }
+  const cu = compMat.uniforms;
+  cu.uPx.value.set(1 / rtScene.width, 1 / rtScene.height); cu.tSharp.value = rtScene.texture;
+  cu.tB0.value = rtA[0].texture; cu.tB1.value = rtA[1].texture; cu.tB2.value = rtA[2].texture;
+  pass(compMat, null);
+}
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false);
+  const buf = renderer.getDrawingBufferSize(new THREE.Vector2());
+  rtScene.setSize(buf.x, buf.y);
+  for (let i = 0; i < 3; i++) { const s = 2 << i; rtA[i].setSize(Math.max(1, Math.round(buf.x / s)), Math.max(1, Math.round(buf.y / s))); rtB[i].setSize(rtA[i].width, rtA[i].height); }
+  // fov vertical fijo: el cuadro se escala por altura y se centra (en pantallas angostas se recortan los lados)
+  camera.aspect = w / h; camera.updateProjectionMatrix();
+  lineMat.uniforms.uPxW.value = (2 * Math.tan((camera.fov * Math.PI) / 360)) / REF.h;
+  measure();
+}
+// Mediciones de la cámara (para comparar con el original): ángulos en pantalla de los ejes x y z a la izquierda, centro
+// y derecha, y velocidad del suelo en px/s del cuadro de referencia en el centro.
+function measure() {
+  const toPx = (p) => { const v = p.clone().project(camera); return [(v.x * 0.5 + 0.5) * REF.h * camera.aspect, (0.5 - v.y * 0.5) * REF.h]; };
+  const ray = (sx, sy) => { const v = new THREE.Vector3(sx, sy, 0.5).unproject(camera).sub(camera.position).normalize(); const t = -camera.position.y / v.y; return camera.position.clone().addScaledVector(v, t); };
+  const ang = (p, d) => { const a = toPx(p), b = toPx(p.clone().add(d)); return Math.round((Math.atan2(b[1] - a[1], b[0] - a[0]) * 180) / Math.PI); };
+  const out = {};
+  for (const [k, sx] of [['izq', -0.6], ['centro', 0], ['der', 0.6]]) {
+    const p = ray(sx, 0);
+    out[k] = { x: ang(p, new THREE.Vector3(0.05, 0, 0)), z: ang(p, new THREE.Vector3(0, 0, -0.05)), pxManzana: Math.round(Math.hypot(...toPx(p).map((v, i) => v - toPx(p.clone().add(new THREE.Vector3(0, 0, 1)))[i]))) };
+  }
+  const c = ray(0, 0), a = toPx(c), b = toPx(c.clone().add(new THREE.Vector3(0, 0, SPEED)));
+  out.vel = [Math.round(b[0] - a[0]), Math.round(b[1] - a[1])];
+  out.esquinas = [ray(-1, 1), ray(1, 1), ray(-1, -1), ray(1, -1)].map((p) => [Math.round(p.x * 10) / 10, Math.round(p.z * 10) / 10]);
+  stats.camara = out;
+}
+
+resize();
+let lastT = qn('t', 0);
+addEventListener('resize', () => { resize(); seek(lastT); });
+window.DUR = DUR;
+window.seek = (s) => { lastT = s; seek(s); };
+window.stats = stats;
+window.seek(lastT);
+if (Q.has('play')) {
+  const t0 = performance.now() - lastT * 1000;
+  const loop = (now) => { window.seek(((now - t0) / 1000) % DUR); requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>

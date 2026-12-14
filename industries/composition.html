@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vuelo entre Paneles HUD</title>
+<!--
+  Réplica del banner "Industries" (ref/: cuadros del video original de 8 s, 1302×478, 30 fps).
+  No es una grabación real: es un gráfico animado de interfaz HUD (paneles de datos, cajas de esquema con cables,
+  patitas tipo componente, barras, ondas, campanas rosas, anillos ámbar, rótulos entre corchetes) bajo una bruma azul
+  muy fuerte que deja todo con poco contraste (los elementos suben apenas 10-30 de luma sobre el fondo).
+  La cámara vuela hacia adelante a velocidad constante entre planos HUD paralelos a la pantalla, con un único punto
+  de fuga en (660, 240): un plano a profundidad z (en segundos de viaje) crece como 4 / z y se desenfoca al pasar.
+
+  Cómo está hecho:
+    - fondo: mediana temporal del original (sin los elementos que pasan), 217×80 suavizada (fondo.js, de medir-fondo.mjs);
+    - 14 capas (capas.js) de tres familias de planos (A pasa la cámara en t = 3.6, C en 5.9, B en 8.4; los rótulos en
+      3.87), trazadas sobre el original (cuadro − mediana ×4) y dibujadas una sola vez en canvas 2D con tres tintas
+      (blanca, ámbar, rosa) más una textura a 1/4 con el fondo oscuro de los paneles. Todas van en dos atlas.
+      Cada capa se ve en dos instancias (z y z + 8) y tiene su propia ventana de z: el original arma y desarma
+      grupos de elementos (lunas, campanas, barras) según la distancia, y los rótulos cambian de texto en t ≈ 1.5;
+    - niebla con la distancia y desenfoque al acercarse (mipmaps + 4 muestras);
+    - bruma: tabla medida de 13×4 zonas que apaga los elementos (sobre todo a la derecha);
+    - brillo medio en el tiempo: corrección medida cada 0.25 s (el original se oscurece ~2.5 de 4 a 5 s);
+    - grilla lejana con zoom infinito (dos escalas que se alternan), la línea fija vertical de x = 650 y dos trazos
+      con vida propia: el gráfico de líneas azul que se convierte en una estela diagonal (t = 7 → 3.4) y una estela ámbar;
+    - tiempo: el original es de 24 cuadros por segundo dentro de un video de 30 (repite un cuadro de cada 5); la réplica
+      también (?step=0 para movimiento continuo). El loop cierra porque todo depende de t mód 8.
+
+  Parámetros: ?play · ?t=2 · ?dim=1.2 (intensidad de los elementos HUD) · ?far=0.55 (brillo de los planos lejanos)
+              ?near=1 (desenfoque de los planos que pasan la cámara) · ?shadow=1 (fondo oscuro detrás de los paneles)
+              ?gain=1 (0 = sin la tabla de bruma) · ?grid=1 (grilla lejana) · ?streak=1 (estelas)
+              ?media=1 (corrección medida del brillo medio en el tiempo) · ?step=1 (0 = sin repetir cuadros)
+              ?seed=7 (semilla del dibujo de los planos)
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: rgb(38, 62, 106); overflow: hidden; }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+</style>
+<script type="importmap">{ "imports": { "three": "./node_modules/three/build/three.module.js" } }</script>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<script type="module">
+import * as THREE from 'three';
+import { CAPAS, dibujarCapa, VP } from './capas.js';
+import { FONDO } from './fondo.js';
+THREE.ColorManagement.enabled = false;                    // los colores medidos se usan tal cual
+
+const Q = new URLSearchParams(location.search);
+const qn = (k, d) => (Q.has(k) ? Number(Q.get(k)) : d);
+const REF = { w: 1302, h: 478 };
+const DUR = 8, FPS = 30;
+const STEP = qn('step', 1) !== 0;
+const SEED = qn('seed', 7);
+
+const canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, preserveDrawingBuffer: !Q.has('play') });
+renderer.setPixelRatio(Q.has('play') ? Math.min(2, devicePixelRatio) : 1);
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+const scene = new THREE.Scene();
+const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+// ---------- Fondo medido ----------
+const bgTex = (() => {
+  const rgb = Uint8Array.from(atob(FONDO.rgb), (c) => c.charCodeAt(0));
+  const rgba = new Uint8Array(FONDO.w * FONDO.h * 4);
+  for (let i = 0; i < FONDO.w * FONDO.h; i++) rgba.set([rgb[3 * i], rgb[3 * i + 1], rgb[3 * i + 2], 255], 4 * i);
+  const t = new THREE.DataTexture(rgba, FONDO.w, FONDO.h, THREE.RGBAFormat, THREE.UnsignedByteType);
+  t.minFilter = t.magFilter = THREE.LinearFilter; t.generateMipmaps = false; t.needsUpdate = true;
+  return t;
+})();
+
+// ---------- Planos HUD: cada capa se dibuja una sola vez en su canvas (tintas) y en otro a 1/4 (fondo oscuro de los
+// paneles). Todas van apiladas en dos atlas (uno de tintas, uno de fondos) para no pasar el límite de texturas.
+const mkTex = (cv) => {
+  const t = new THREE.CanvasTexture(cv);
+  t.flipY = false; t.colorSpace = THREE.NoColorSpace;
+  t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter; t.generateMipmaps = true;
+  t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+  return t;
+};
+const PAD = 48, PADF = 12;
+const ATL = { w: Math.max(...CAPAS.map((c) => c.tw)) + 2 * PAD, h: PAD, fw: Math.max(...CAPAS.map((c) => c.fw)) + 2 * PADF, fh: PADF };
+for (const c of CAPAS) { c.ox = PAD; c.oy = ATL.h; ATL.h += c.th + PAD; c.fox = PADF; c.foy = ATL.fh; ATL.fh += c.fh + PADF; }
+const atlasT = document.createElement('canvas'); atlasT.width = ATL.w; atlasT.height = ATL.h;
+const atlasF = document.createElement('canvas'); atlasF.width = ATL.fw; atlasF.height = ATL.fh;
+{
+  const gt = atlasT.getContext('2d'), gf = atlasF.getContext('2d');
+  gt.fillStyle = gf.fillStyle = '#000'; gt.fillRect(0, 0, ATL.w, ATL.h); gf.fillRect(0, 0, ATL.fw, ATL.fh);
+  CAPAS.forEach((c, i) => {
+    const cv = document.createElement('canvas'); cv.width = c.tw; cv.height = c.th;
+    const cf = document.createElement('canvas'); cf.width = c.fw; cf.height = c.fh;
+    dibujarCapa(c, cv.getContext('2d'), cf.getContext('2d'), SEED * 101 + i * 7919);
+    gt.drawImage(cv, c.ox, c.oy); gf.drawImage(cf, c.fox, c.foy);
+  });
+}
+const texT = mkTex(atlasT), texF = mkTex(atlasF);
+
+// ---------- Trazos con vida propia (posiciones medidas cuadro a cuadro en el original) ----------
+// Gráfico de líneas azul: aparece lejos en t ≈ 6.5, crece, y su último tramo se vuelve una estela diagonal ancha y
+// borrosa que sale por arriba a la izquierda en t ≈ 3.4. Tiempos negativos = t − 8.
+const LINEA = [
+  { t: -1.6, i: 0.0, w: 1.0, n: [[300, 330], [370, 290], [450, 305], [530, 300], [640, 200]] },
+  { t: -1.0, i: 0.55, w: 1.0, n: [[230, 357], [330, 298], [440, 318], [545, 296], [680, 170]] },
+  { t: -0.5, i: 0.8, w: 1.1, n: [[180, 372], [290, 310], [410, 340], [540, 352], [688, 188]] },
+  { t: 0.0, i: 1.0, w: 1.2, n: [[115, 390], [240, 320], [370, 365], [520, 380], [690, 205]] },
+  { t: 0.5, i: 1.0, w: 1.2, n: [[30, 375], [185, 325], [330, 380], [490, 405], [700, 200]] },
+  { t: 1.0, i: 1.0, w: 1.3, n: [[-60, 350], [90, 290], [270, 398], [465, 432], [705, 190]] },
+  { t: 1.5, i: 1.0, w: 1.4, n: [[-160, 330], [0, 321], [177, 405], [423, 388], [719, 171]] },
+  { t: 2.0, i: 1.0, w: 1.8, n: [[-260, 520], [-120, 490], [20, 458], [345, 398], [740, 45]] },
+  { t: 2.5, i: 0.9, w: 3.0, n: [[-400, 640], [-200, 560], [0, 520], [203, 473], [709, 14]] },
+  { t: 3.0, i: 0.75, w: 6.0, n: [[-500, 900], [-350, 800], [-200, 700], [40, 470], [540, 0]] },
+  { t: 3.27, i: 0.55, w: 14., n: [[-500, 900], [-400, 750], [-250, 520], [0, 203], [188, 0]] },
+  { t: 3.5, i: 0.0, w: 20., n: [[-500, 900], [-450, 750], [-350, 450], [-100, 150], [60, -40]] },
+];
+// Estela ámbar: un trazo diagonal que pasa de fino (t = 7) a ancho y difuso (t = 0.5) y se apaga.
+const ESTELA = [
+  { t: -1.3, i: 0.0, w: 1.5, n: [[440, 240], [655, 0]] },
+  { t: -1.0, i: 0.3, w: 1.5, n: [[430, 240], [650, 0]] },
+  { t: -0.5, i: 0.45, w: 4.0, n: [[400, 250], [640, 0]] },
+  { t: 0.0, i: 0.45, w: 13., n: [[330, 250], [520, 0]] },
+  { t: 0.5, i: 0.2, w: 18., n: [[230, 262], [440, 0]] },
+  { t: 0.9, i: 0.0, w: 22., n: [[150, 280], [380, 0]] },
+];
+function interp(keys, t) {
+  const tt = t > 5 ? t - DUR : t;
+  if (tt <= keys[0].t || tt >= keys[keys.length - 1].t) return { i: 0, w: 1, n: keys[0].n };
+  let k = 0; while (keys[k + 1].t < tt) k++;
+  const a = keys[k], b = keys[k + 1], u = (tt - a.t) / (b.t - a.t);
+  return { i: a.i + (b.i - a.i) * u, w: a.w + (b.w - a.w) * u, n: a.n.map((p, j) => [p[0] + (b.n[j][0] - p[0]) * u, p[1] + (b.n[j][1] - p[1]) * u]) };
+}
+
+const f1 = (v) => Number(v).toFixed(4);
+// Bruma: cuánto se apagan los elementos según la zona del cuadro (13×4 zonas). Es el cociente entre el p99 del aporte
+// de los elementos en el original y en la réplica sin bruma, medido en los 8 segundos (ver README).
+// Brillo medio en el tiempo: diferencia (original − réplica) de la media RGB cada 0.25 s; se suma a todo el cuadro.
+const MEDIA = [[0.77,-0.44,-0.17],[0.17,-0.98,-0.3],[-0.4,-1.28,-0.28],[-0.48,-1.26,-0.21],[-0.38,-1.2,-0.12],[-0.38,-1.19,-0.07],[-0.45,-1.23,-0.11],[-0.33,-1.11,0.06],[-0.16,-0.99,0.19],[-0.26,-0.98,0.1],[-0.79,-1.3,-0.17],[-0.89,-1.3,-0.12],[-0.62,-0.98,0.34],[-0.7,-1.06,0.38],[-0.81,-1.35,0.06],[-0.81,-1.33,0.12],[-1.11,-1.57,-0.12],[-1.02,-1.88,-0.7],[-1,-1.92,-0.82],[-1.15,-2.07,-1.08],[-0.92,-1.87,-0.91],[-0.63,-1.62,-0.59],[-0.47,-1.49,-0.46],[-0.11,-1.2,-0.27],[0.15,-0.99,-0.16],[0.15,-0.84,0.08],[0.17,-0.77,0.13],[0.35,-0.67,0.11],[0.67,-0.45,0.14],[0.74,-0.4,0.21],[0.59,-0.55,0.09],[0.33,-0.85,-0.32]];
+const GX = 13, GY = 4;
+const GAIN = [0.7,0.91,0.93,1,0.87,0.64,0.6,0.82,0.79,0.67,0.64,0.47,0.39,1.04,0.93,0.98,0.87,0.84,0.91,0.56,0.65,0.64,0.63,0.58,0.45,0.4,1.1,1.27,1.26,1.13,1,0.87,0.7,0.71,0.69,0.7,0.66,0.6,0.57,0.76,0.9,1.16,1.12,1.08,0.96,0.89,1.1,0.96,0.85,0.77,0.52,0.47];
+const U = {
+  uRes: { value: new THREE.Vector2(1, 1) }, uK: { value: 1 }, uT: { value: 0 },
+  tBg: { value: bgTex },
+  tT: { value: texT }, tF: { value: texF },
+  uDim: { value: qn('dim', 1.2) }, uFar: { value: qn('far', 0.55) }, uNear: { value: qn('near', 1) },
+  uGrid: { value: qn('grid', 1) }, uGain: { value: GAIN }, uGainOn: { value: qn('gain', 1) }, uStreak: { value: qn('streak', 1) }, uShadow: { value: qn('shadow', 1) }, uOff: { value: new THREE.Vector3() },
+  uL: { value: Array.from({ length: 5 }, () => new THREE.Vector2()) }, uLI: { value: 0 }, uLW: { value: 1 },
+  uS: { value: [new THREE.Vector2(), new THREE.Vector2()] }, uSI: { value: 0 }, uSW: { value: 1 },
+};
+// GLSL de una capa: dos instancias (z y z + 8), ventana de profundidad propia, desenfoque al acercarse.
+// ventana = [lejos apagado, lejos pleno, cerca pleno, cerca apagado]; 99 = sin límite lejano.
+const capaGL = (c) => {
+  const [bx0, by0, bx1, by1] = c.b, [l0, l1, c1, c0] = c.ventana;
+  const lejos = l0 > 50 ? '1.0' : `(1.0 - smoothstep(${f1(l1)}, ${f1(l0)}, z))`;
+  return `
+      {
+        for (int n = 0; n < 2; n++) {
+          float z = mod(${f1(c.T)} - uT, 8.0) + 8.0 * float(n);
+          float a = ${c.niebla ? 'alphaZ(z)' : 'smoothstep(0.2, 0.6, z)'} * smoothstep(${f1(c0)}, ${f1(c1)}, z) * ${lejos};
+          if (a <= 0.0) continue;
+          vec2 q = (p - VP) * z / 4.0;
+          float edge = smoothstep(${f1(bx0)}, ${f1(bx0 + 20)}, q.x) * smoothstep(${f1(bx1)}, ${f1(bx1 - 20)}, q.x)
+                     * smoothstep(${f1(by0)}, ${f1(by0 + 20)}, q.y) * smoothstep(${f1(by1)}, ${f1(by1 - 20)}, q.y);
+          if (edge <= 0.0) continue;
+          vec2 uv = (q - vec2(${f1(bx0)}, ${f1(by0)})) / vec2(${f1(bx1 - bx0)}, ${f1(by1 - by0)});
+#define AT(u) ((vec2(${f1(c.ox)}, ${f1(c.oy)}) + clamp(u, 0.0, 1.0) * vec2(${f1(c.tw)}, ${f1(c.th)})) / vec2(${f1(ATL.w)}, ${f1(ATL.h)}))
+          float b = blurPx(z);
+          float lod = log2(max(${f1(c.tpu)} * z / 4.0 * max(1.0 / uK, b * 0.5), 1e-3));
+          vec3 s;
+          if (b > 2.0) {
+            vec2 o = vec2(0.5 * b * z / 4.0) / vec2(${f1(bx1 - bx0)}, ${f1(by1 - by0)});
+            s = 0.25 * (textureLod(tT, AT(uv + o * vec2(1, 1)), lod).rgb + textureLod(tT, AT(uv + o * vec2(-1, 1)), lod).rgb
+                      + textureLod(tT, AT(uv + o * vec2(1, -1)), lod).rgb + textureLod(tT, AT(uv + o * vec2(-1, -1)), lod).rgb);
+          } else s = textureLod(tT, AT(uv), lod).rgb;
+          ink += ${f1(c.brillo)} * a * edge * s;
+#undef AT
+${c.fondo ? `          sh += a * edge * textureLod(tF, (vec2(${f1(c.fox)}, ${f1(c.foy)}) + uv * vec2(${f1(c.fw)}, ${f1(c.fh)})) / vec2(${f1(ATL.fw)}, ${f1(ATL.fh)}), max(lod - 2.0, 0.0) + 0.5).r;   // fondo oscuro de los paneles
+` : ''}        }
+      }`;
+};
+const mat = new THREE.ShaderMaterial({
+  uniforms: U,
+  vertexShader: `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: /* glsl */`
+    precision highp float;
+    uniform vec2 uRes; uniform float uK, uT, uDim, uFar, uNear, uGrid, uStreak, uShadow; uniform vec3 uOff;
+    uniform sampler2D tBg;
+    uniform sampler2D tT, tF;   // atlas de tintas y de fondos de panel
+    uniform vec2 uL[5]; uniform float uLI, uLW;
+    uniform vec2 uS[2]; uniform float uSI, uSW;
+    const vec2 VP = vec2(${f1(VP[0])}, ${f1(VP[1])});
+    // tintas medidas (aporte sobre el fondo con tinta plena): blanca-lavanda, ámbar, rosa
+    const vec3 WC = vec3(24.0, 25.0, 31.0) / 255.0;
+    const vec3 AC = vec3(36.0, 26.0, 4.0) / 255.0;
+    const vec3 PC = vec3(34.0, 18.0, 27.0) / 255.0;
+
+    uniform float uGain[${GX * GY}]; uniform float uGainOn;
+    float gainAt(vec2 p) {         // tabla medida (${GX}×${GY} zonas), interpolada entre centros de zona
+      vec2 g = clamp(p / vec2(${f1(REF.w)}, ${f1(REF.h)}) * vec2(${GX}.0, ${GY}.0) - 0.5, vec2(0.0), vec2(${GX - 1}.0, ${GY - 1}.0));
+      ivec2 i0 = ivec2(floor(g)); ivec2 i1 = min(i0 + 1, ivec2(${GX - 1}, ${GY - 1})); vec2 f = g - vec2(i0);
+      float a = mix(uGain[i0.y * ${GX} + i0.x], uGain[i0.y * ${GX} + i1.x], f.x);
+      float b = mix(uGain[i1.y * ${GX} + i0.x], uGain[i1.y * ${GX} + i1.x], f.x);
+      return mix(a, b, f.y);
+    }
+    float alphaZ(float z) {        // aparece al alejarse la instancia anterior, niebla con la distancia
+      return smoothstep(0.2, 0.6, z) * (1.0 - smoothstep(9.0, 15.5, z)) * mix(1.0, uFar, smoothstep(4.0, 10.0, z));
+    }
+    float blurPx(float z) {        // desenfoque (px de referencia): fuerte al pasar la cámara, leve a lo lejos
+      return 1.0 + uNear * 9.0 * pow(max(0.0, 1.8 - z), 1.6) + 0.8 * smoothstep(8.0, 14.0, z);
+    }
+    float segD(vec2 p, vec2 a, vec2 b) {
+      vec2 pa = p - a, ba = b - a; float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-4), 0.0, 1.0);
+      return length(pa - ba * h);
+    }
+    void main() {
+      vec2 px = gl_FragCoord.xy;
+      // px del cuadro de referencia: se escala por altura y se centra
+      vec2 p = vec2((px.x - 0.5 * uRes.x) / uK + ${f1(REF.w / 2)}, (uRes.y - px.y) / uK);
+      vec3 col = texture(tBg, clamp(p / vec2(${f1(REF.w)}, ${f1(REF.h)}), 0.0, 1.0)).rgb;
+
+      vec3 ink = vec3(0.0); float sh = 0.0;
+      ${CAPAS.map(capaGL).join('')}
+      ink = min(ink, vec3(1.3));
+      // bruma: la derecha y el borde de arriba apagan los elementos (medido: p99 del aporte por zonas)
+      float gain = uGainOn > 0.5 ? gainAt(p) : 1.0;
+      col += min(gain * uDim * (ink.r * WC + ink.g * AC + ink.b * PC), vec3(40.0, 42.0, 50.0) / 255.0);   // tope: el original no pasa de ~+35 de luma
+      col -= uShadow * min(sh, 1.0) * vec3(9.0, 10.0, 13.0) / 255.0;   // fondo oscuro detrás de los paneles (medido: −9…−10)
+
+      // grilla lejana con zoom infinito: dos escalas (×2 en 8 s) que se alternan
+      float g = 0.0, u = fract(uT / 8.0);
+      for (int k = 0; k < 2; k++) {
+        float s = float(k) + u, sp = 70.0 * exp2(s), w = pow(sin(1.5708 * s), 2.0);
+        vec2 d = abs(fract((p - VP) / sp + 0.5) - 0.5) * sp;
+        g += w * (1.0 - smoothstep(0.2, 1.1, min(d.x, d.y)));
+      }
+      col += uGrid * gain * g * vec3(3.0, 3.5, 5.0) / 255.0;
+      // línea vertical fija (x = 650.5) con la franja apenas más oscura a su izquierda
+      col += vec3(4.0, 4.0, 4.5) / 255.0 * (1.0 - smoothstep(0.6, 1.8, abs(p.x - 650.5)));
+      col -= vec3(1.0) / 255.0 * (1.0 - smoothstep(4.0, 6.0, abs(p.x - 641.0)));
+
+      if (uStreak > 0.0) {
+        // gráfico de líneas azul -> estela diagonal
+        if (uLI > 0.0) {
+          float d = 1e9;
+          for (int k = 0; k < 4; k++) d = min(d, segD(p, uL[k], uL[k + 1]));
+          float core = exp(-pow(d / uLW, 2.0)) + 0.25 * exp(-d / (3.0 * uLW));
+          float dots = 0.0;
+          for (int k = 0; k < 5; k++) dots += 1.0 - smoothstep(1.5, 3.2, length(p - uL[k]));
+          dots *= smoothstep(4.0, 2.0, uLW);
+          col += uStreak * uLI * (core * vec3(6.0, 11.0, 22.0) + dots * vec3(8.0, 11.0, 16.0)) / 255.0 / max(1.0, uLW / 2.0);
+        }
+        if (uSI > 0.0) {
+          float d = segD(p, uS[0], uS[1]);
+          col += uStreak * uSI * exp(-pow(d / uSW, 2.0)) * vec3(46.0, 30.0, 8.0) / 255.0;
+        }
+      }
+      col += uOff / 255.0;
+      col += (fract(sin(dot(px, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;   // tramado contra bandas
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+});
+const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat); quad.frustumCulled = false; scene.add(quad);
+
+// ---------- Tiempo: 24 cuadros distintos por segundo (el original repite uno de cada 5 en su video de 30) ----------
+function tauOf(sec) {
+  const T = (((sec % DUR) + DUR) % DUR);
+  if (!STEP) return T;
+  const f = Math.floor(T * FPS + 1e-4);
+  return (f - Math.floor((f + 1) / 5)) / 24;          // repite el cuadro 5k + 3 en el 5k + 4 (192 distintos en 8 s)
+}
+function seek(sec) {
+  const t = tauOf(sec);
+  U.uT.value = t;
+  { const x = t * 4, i = Math.floor(x) % 32, j = (i + 1) % 32, u = x - Math.floor(x);
+    U.uOff.value.set(...[0, 1, 2].map((c) => (MEDIA[i][c] * (1 - u) + MEDIA[j][c] * u) * qn('media', 1))); }
+  const L = interp(LINEA, t); L.n.forEach((v, k) => U.uL.value[k].set(v[0], v[1])); U.uLI.value = L.i; U.uLW.value = L.w;
+  const S = interp(ESTELA, t); S.n.forEach((v, k) => U.uS.value[k].set(v[0], v[1])); U.uSI.value = S.i; U.uSW.value = S.w;
+  renderer.render(scene, camera);
+}
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false);
+  const buf = renderer.getDrawingBufferSize(new THREE.Vector2());
+  U.uRes.value.copy(buf); U.uK.value = buf.y / REF.h;     // se escala por altura y se centra
+}
+
+resize();
+let lastT = qn('t', 0);
+addEventListener('resize', () => { resize(); seek(lastT); });
+window.DUR = DUR;
+window.seek = (s) => { lastT = s; seek(s); };
+window.stats = { capas: CAPAS.map((c) => `${c.id}@${c.T}:${c.tw}x${c.th}`).join(' '), step: STEP, seed: SEED };
+window.seek(lastT);
+if (Q.has('play')) {
+  const t0 = performance.now() - lastT * 1000;
+  const loop = (now) => { window.seek(((now - t0) / 1000) % DUR); requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>

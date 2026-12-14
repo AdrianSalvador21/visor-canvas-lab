@@ -1,0 +1,607 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Client Success Stories</title>
+<!--
+  Réplica del banner "Client Success Stories" (ref/: cuadros del video original de 8 s, 1302×478).
+  Una "ciudad digital" de luz vista en perspectiva: un haz de rieles azules y violetas a la altura de la cámara
+  cruza el cuadro en diagonal y converge cerca de un punto de fuga en (420, 225); abajo, un piso con líneas en abanico
+  y cadenas de puntos; arriba y a los lados, contenedores (paneles rosados translúcidos, cajas azules, escalones
+  magenta), pilares de luz, rayos amarillos y nodos blancos.
+  Movimiento (medido con flujo por bloques en el original):
+    · cada línea tiene un ciclo de vida: nace, se traza con suavizado (la punta acelera y frena), vive y se recoge
+      desde la cola mientras se apaga; los ciclos van escalonados, así que siempre hay líneas apareciendo y desapareciendo;
+    · los contenedores se revelan con un barrido y se recogen igual; sus aristas se trazan;
+    · la cámara se mueve sin pausas: se aleja (rápido 0.6–1.5 s), se desliza de lado (paralaje) y gira; el giro
+      antihorario se concentra en 1.8–3.7 s;
+    · profundidad: desenfoque según la distancia al plano de foco (lo cercano se ve ancho y suave, con la misma
+      energía), niebla con la distancia y estela de movimiento a lo largo del horizonte.
+  El original es un "ida y vuelta": los cuadros 0..119 van hacia adelante y 120..239 son los mismos al revés.
+  Aquí el tiempo de diseño s = 4·(1 − |1 − 2t/DUR|) recorre 0 → 4 → 0, así que el loop cierra solo.
+  Coordenadas de diseño: px del cuadro de referencia (x a la derecha, y hacia abajo). El cuadro se escala por altura y se centra.
+  Parámetros: ?play · ?t=2 · ?dur=8 · ?seed=5 · ?dim=1 (intensidad) · ?density=1 (cantidad de rieles y puntos)
+              ?roll=1 (cuánto gira la cámara) · ?retreat=1 (cuánto se aleja) · ?drift=1 (desplazamiento lateral)
+              ?glow=1 (halo de las líneas) · ?blur=1 (estela de movimiento; 0 = nítido) · ?dof=1 (desenfoque por profundidad)
+              ?life=1 (velocidad de los ciclos de las líneas; 0 = líneas fijas)
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: #070924; overflow: hidden; }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+</style>
+<script type="importmap">{ "imports": { "three": "./node_modules/three/build/three.module.js" } }</script>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<script type="module">
+import * as THREE from 'three';
+THREE.ColorManagement.enabled = false;                    // los colores se usan tal cual (sRGB), sin conversión a lineal
+
+const Q = new URLSearchParams(location.search);
+const qn = (k, d) => (Q.has(k) ? Number(Q.get(k)) : d);
+const DUR = qn('dur', 8), SPAN = 4;                       // SPAN: segundos de diseño de la ida (el original: 4 s de ida + 4 de vuelta)
+const REF = { w: 1302, h: 478 };
+const SEED = qn('seed', 5), DIM = qn('dim', 1), DENS = qn('density', 1), ROLLK = qn('roll', 1), RETK = qn('retreat', 1), DRIFT = qn('drift', 1);
+const GLOW = qn('glow', 1), BLUR = qn('blur', 1), DOF = qn('dof', 1), LIFEK = qn('life', 1);
+const F = 650, VPX = 420, VPY = 225, D2R = Math.PI / 180;  // distancia focal (px de referencia) y punto de fuga medido
+
+// ---------- Azar con semilla ----------
+function mulberry32(a) {
+  return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+const rnd = mulberry32(SEED);
+const range = (a, b) => a + (b - a) * rnd();
+const gauss = () => { let s = 0; for (let i = 0; i < 4; i++) s += rnd(); return (s - 2) / 0.577; };
+const pickW = (items) => { let r = rnd() * items.reduce((s, it) => s + it[1], 0); for (const it of items) { r -= it[1]; if (r <= 0) return it[0]; } return items[0][0]; };
+
+// ---------- Recorrido de la cámara (tiempo de diseño s, 0..4) ----------
+// Se definen VELOCIDADES con claves suavizadas (coseno) y se integran: la cámara nunca se detiene en seco dentro
+// de la ida (solo cambia de sentido en s = 0 y s = 4, igual que el original, que es un ida y vuelta).
+// Valores medidos con flujo por bloques en el original (contracción, giro y traslación por cada 0.1 s).
+const keyInterp = (keys, s) => {
+  if (s <= keys[0][0]) return keys[0][1];
+  for (let i = 1; i < keys.length; i++) {
+    if (s <= keys[i][0]) { const [a, va] = keys[i - 1], [b, vb] = keys[i]; const u = (s - a) / (b - a); return va + (vb - va) * (0.5 - 0.5 * Math.cos(Math.PI * u)); }
+  }
+  return keys[keys.length - 1][1];
+};
+const integ = (keys, k0, scale) => {
+  const T = new Float64Array(401); T[0] = k0;
+  for (let i = 1; i <= 400; i++) T[i] = T[i - 1] + keyInterp(keys, (i - 0.5) / 100) * scale / 100;
+  return (s) => { const x = Math.max(0, Math.min(400, s * 100)), i = Math.min(399, Math.floor(x)); return T[i] + (T[i + 1] - T[i]) * (x - i); };
+};
+// alejamiento (unidades/s): contracción hacia el punto de fuga de ~0.4 %/0.1 s al inicio, ~0.9 % en 0.9–1.3 s, casi nula en 2.7–3.4 s
+const VZ = [[0, 0.1], [0.5, 0.22], [1.0, 0.36], [1.3, 0.36], [1.7, 0.22], [2.2, 0.17], [2.55, 0.15], [2.9, 0.06], [3.4, 0.02], [3.8, -0.05], [4, -0.05]];
+// giro (°/s, + = contenido antihorario): leve horario en 0–1.5 s; antihorario fuerte en 2.0–2.5 s y sostenido hasta 3.7 s
+const VR = [[0, -2.2], [0.5, -0.7], [1.5, -0.4], [1.8, 2.4], [2.15, 7.6], [2.5, 7.2], [2.75, 3.8], [3.1, 5], [3.45, 5.2], [3.75, 2.6], [4, 0.6]];
+// deslizamiento lateral y vertical de la cámara (unidades/s): el contenido deriva a la izquierda ~20 px/s y luego ~6 px/s
+const VX = [[0, 0.12], [1.9, 0.12], [2.3, 0.04], [3.3, 0.04], [3.7, 0.1], [4, 0.1]];
+const VY = [[0, 0.035], [1.5, 0.03], [1.8, -0.022], [3.6, -0.022], [3.9, 0], [4, 0]];
+const camZ = integ(VZ, 0, RETK), camX = integ(VX, 0, DRIFT), camY = integ(VY, 1, DRIFT);
+const rollDeg = integ(VR, 8, 1);
+const rollAt = (s) => rollDeg(s) * ROLLK * D2R;
+
+// Punto del mundo que, visto en el instante de diseño sd, cae en (sx, sy) px a profundidad d.
+function W(sd, sx, sy, d) {
+  const r = rollAt(sd), dx = sx - VPX, dy = sy - VPY;
+  const ux = dx * Math.cos(r) - dy * Math.sin(r), uy = dx * Math.sin(r) + dy * Math.cos(r);
+  return [camX(sd) + ux * d / F, camY(sd) - uy * d / F, camZ(sd) - d];
+}
+
+// ---------- Paleta (colores base; la intensidad va aparte). Medida: poco verde, azul y violeta saturados ----------
+const C = {
+  blue: [0.2, 0.06, 1.0], viol: [0.48, 0.05, 1.0], mag: [1.0, 0.1, 0.75], pink: [1.0, 0.16, 0.45],
+  yel: [1.0, 0.8, 0.3], white: [0.8, 0.7, 1.0], red: [1.0, 0.08, 0.2], orange: [1.0, 0.4, 0.16],
+};
+const E = (a, b, c = 99, d = 100) => [a, b, c, d];          // envolvente: entra de a a b, sale de c a d (tiempo de diseño)
+const ALWAYS = E(-2, -1);
+
+// ---------- Ciclo de vida de una línea ----------
+// life = [tb, tin, hold, tout] y per = [P, dir]: nace en tb, la punta se traza en tin s (suavizado de salida),
+// se mantiene hold s y la cola la recoge en tout s (suavizado de entrada y salida). P > 0: se repite cada P s.
+// dir = 1: se traza desde B hacia A.
+const LIFE_ON = [-100, 0, 1e5, 1];
+const cyc = (P, tin, tout, dir = rnd() < 0.5 ? 1 : 0) => {
+  P /= LIFEK > 0 ? LIFEK : 1;
+  const hold = Math.max(0.05, range(0.1, 0.5) * (P - tin - tout));
+  return { life: [range(0, P), tin, hold, tout], per: [P, dir] };
+};
+// a partir de una envolvente: se traza al entrar y se recoge al salir
+function lifeFromEnv(env, dir = 0) {
+  const [a, b, c, d] = env;
+  const on = a <= -1, off = c >= 50;
+  if (on && off) return { life: LIFE_ON, per: [0, dir] };
+  const tb = on ? -100 : a - 0.05, tin = on ? 0 : Math.max(0.35, b - a + 0.3);
+  const hold = off ? 1e5 : Math.max(0.01, c - 0.1 - (tb + tin));
+  return { life: [tb, tin, hold, Math.max(0.35, d - c + 0.35)], per: [0, dir] };
+}
+
+// ---------- Contenedores de geometría ----------
+const SEG = [], DOT = [], PAN = [];
+// cinta: A, B (mundo), color, intensidad, medio ancho (mundo), halo (px), envolvente, ciclo de vida, afinado de puntas
+function seg(A, B, col, I, o = {}) {
+  const env = o.env ?? ALWAYS;
+  const lf = o.cyc ?? (o.trace === false ? { life: LIFE_ON, per: [0, 0] } : lifeFromEnv(env, o.dir ?? 0));
+  if (LIFEK <= 0) { lf.life = LIFE_ON; lf.per = [0, 0]; }
+  SEG.push({ A, B, col: col.map((c) => c * I), w: o.w ?? 0.006, halo: (o.halo ?? 5) * GLOW, env, life: lf.life, per: lf.per, taper: o.taper ?? 0.08 });
+  return lf;
+}
+// punto; si va sobre una línea con ciclo (lf, u), solo se ve cuando el trazo de esa línea lo cubre
+function dot(P, col, I, size, o = {}) {
+  const lf = o.lf ?? { life: LIFE_ON, per: [0, 0] };
+  DOT.push({ P, col: col.map((c) => c * I), size, type: o.bokeh ? 1 : 0, env: o.env ?? ALWAYS, t0: o.t0 ?? -10, life: lf.life, per: [lf.per[0], lf.per[1], o.u ?? 0.5] });
+}
+// En coordenadas de pantalla del instante de diseño sd: p = [sx, sy, d]
+const L = (sd, p, q, col, I, o) => seg(W(sd, ...p), W(sd, ...q), col, I, o);
+// polilínea: cada tramo se traza a continuación del anterior (la arista "corre" por el contorno)
+const POLY = (sd, d, pts, col, I, o = {}) => {
+  const env = o.env ?? ALWAYS, n = pts.length - 1;
+  for (let i = 1; i < pts.length; i++) {
+    const lf = lifeFromEnv(env, 0);
+    if (lf.life[1] > 0) { const step = lf.life[1] / n; lf.life = [lf.life[0] + (i - 1) * step * 0.8, step * 1.6, Math.max(0.01, lf.life[2] - (i - 1) * step * 0.8), lf.life[3]]; }
+    L(sd, [...pts[i - 1], d], [...pts[i], d], col, I, { ...o, cyc: lf });
+  }
+};
+function CHAIN(sd, p, q, n, col, I, size, o = {}) {
+  const A = W(sd, ...p), B = W(sd, ...q);
+  for (let i = 0; i < n; i++) {
+    const u = n > 1 ? i / (n - 1) : 0, P = A.map((a, k) => a + (B[k] - a) * u);
+    const t0 = o.draw ? o.draw[0] + o.draw[1] * (o.fromEnd ? 1 - u : u) : (o.env && o.env[0] > -1 ? o.env[0] + 0.5 * u : -10);
+    dot(P, col, I * (o.fall ? 1 - o.fall * u : 1), size, { ...o, t0 });
+  }
+}
+// contenedor translúcido: 4 esquinas en pantalla [sx, sy] a profundidad d; v = 0 arriba. Se revela con un barrido.
+function PANEL(sd, d, pts, col, I, o = {}) {
+  const P = pts.map((p) => W(sd, p[0], p[1], p[2] ?? d));
+  const env = o.env ?? ALWAYS, lf = lifeFromEnv(env, o.dir ?? (rnd() < 0.5 ? 1 : 0));
+  PAN.push({ P, col: col.map((c) => c * I), env, life: lf.life, per: lf.per, streak: o.streak ?? 1, grad: o.grad ?? 0.5, key: rnd() * 100 });
+}
+
+// =====================================================================================
+// Escena. Cada elemento se ubica tal como se ve en el original en un instante dado (sd).
+// =====================================================================================
+
+// --- Haz de rieles y piso iluminado ---
+// Familias: (a) rieles que cruzan casi de lado (punto de fuga muy a la derecha); (b) rieles de la calle a lo largo de z;
+// (c) líneas del piso (y = 0) y filas de puntos. La mayoría tiene un ciclo de vida propio (nace, se traza, se recoge),
+// escalonado al azar: así el haz cambia todo el tiempo, como en el original.
+const NR = Math.round(240 * DENS);
+const D2 = [1 / Math.hypot(1, 0.3), 0, -0.3 / Math.hypot(1, 0.3)];   // punto de fuga del piso a ~2600 px, fuera del cuadro a la derecha
+const bandRails = [];
+const pickCol = () => pickW([[C.blue, 0.72], [C.viol, 0.12], [C.mag, 0.06], [C.yel, 0.06], [C.white, 0.04]]);
+const along = (P, t0, t1) => [P.map((p, k) => p + D2[k] * t0), P.map((p, k) => p + D2[k] * t1)];
+function rail(A, B, col, I, o = {}) {
+  const live = rnd() < (o.pLive ?? 0.78);
+  const lf = live ? cyc(range(1.6, 4.2), range(0.3, 0.8), range(0.4, 0.9)) : { life: LIFE_ON, per: [0, 0] };
+  const env = o.env ?? ALWAYS;
+  seg(A, B, col, I * (live ? 1.4 : 0.75), { w: o.w ?? range(0.003, 0.009), halo: o.halo ?? range(3, 8), env, taper: 0.3, cyc: lf });
+  if (!o.noDots) bandRails.push({ A, B, env, lf });
+}
+for (let i = 0; i < Math.round(NR * 0.42); i++) {                                    // (a)
+  const d = range(2.6, 24), dy = gauss() * 0.3 * Math.sqrt(d / 3), y = 1 + (dy > 0 ? dy * 0.6 : dy * 1.2);
+  const P = [range(-2, 2.4) * d / 3, Math.max(0.02, y), -d];
+  let t0 = -range(1, 14) * d / 6; const t1 = range(1, 14) * d / 6;
+  if (y > 1.05) t0 = Math.max(t0, -range(0, 2) * d / 6);
+  const col = pickCol();
+  rail(...along(P, t0, t1), col, range(0.06, 0.3) * (col === C.yel ? (d < 5 ? 0.3 : 0.8) : 1));
+}
+// (a') contenedores: cajas de alambre alineadas con el haz (aristas en D2, D3 y vertical). Las aristas se trazan una tras
+// otra, los vértices se encienden cuando llega el trazo y, a veces, la cara superior se llena con un velo azul.
+const D3 = [0.3 / Math.hypot(1, 0.3), 0, 1 / Math.hypot(1, 0.3)];
+const BOX_E = [[[0, 0, 0], [0, 0, 1]], [[0, 0, 1], [1, 0, 1]], [[1, 0, 1], [1, 0, 0]], [[1, 0, 1], [1, 1, 1]], [[1, 1, 1], [0, 1, 1]], [[0, 1, 1], [0, 0, 1]], [[0, 0, 0], [1, 0, 0]], [[1, 1, 1], [1, 1, 0]], [[0, 1, 1], [0, 1, 0]]];
+for (let i = 0; i < Math.round(64 * DENS); i++) {
+  const d = range(2.8, 20), dy = gauss() * 0.28 * Math.sqrt(d / 3), y = 1 + (dy > 0 ? dy * 0.8 : dy);
+  const P = [range(-1.8, 2.6) * d / 3, Math.max(0.0, y), -d];
+  const Lx = range(0.4, 3) * d / 4, Lz = range(0.04, 0.3) * d / 6, h = range(0.06, 0.45) * d / 4 * (rnd() < 0.3 ? -1 : 1);
+  const corner = (c) => P.map((p, k) => p + D2[k] * c[0] * Lx + D3[k] * c[1] * Lz + (k === 1 ? c[2] * h : 0));
+  const col = pickW([[C.blue, 0.72], [C.viol, 0.12], [C.mag, 0.08], [C.white, 0.04], [C.yel, 0.04]]), I = range(0.16, 0.42);
+  const P0 = range(2, 4.4), st = range(0.05, 0.11), tin = range(0.22, 0.4), tout = range(0.3, 0.6), ne = BOX_E.length;
+  const hold = Math.max(0.05, range(0.3, 0.7) * (P0 / Math.max(LIFEK, 1e-3) - tin - tout - ne * st));
+  const ph = range(0, P0), live = rnd() < 0.85;
+  BOX_E.forEach(([a, b], k) => {
+    if (k > 0 && rnd() < 0.22) return;
+    const lf = live ? { life: [ph + k * st, tin, hold, tout], per: [P0 / Math.max(LIFEK, 1e-3), 0] } : { life: LIFE_ON, per: [0, 0] };
+    let A = corner(a), B = corner(b);
+    if (k === 1 && rnd() < 0.5) A = A.map((p, j) => p - D2[j] * range(0.5, 3) * d / 4);      // la arista larga sigue como riel
+    seg(A, B, col, I * (k === 1 ? 1.3 : 1), { w: range(0.003, 0.006), halo: range(3, 6), taper: 0.12, cyc: lf });
+    if (rnd() < 0.55) dot(B, pickW([[C.white, 0.7], [col, 0.3]]), range(0.5, 1), range(0.009, 0.015), { lf, u: 1 });
+  });
+  if (rnd() < 0.2) {                                                                 // cara frontal: muro azul translúcido
+    const lf = live ? { life: [ph + st, tin * 2.5, hold, tout], per: [P0 / Math.max(LIFEK, 1e-3), rnd() < 0.5 ? 1 : 0] } : { life: LIFE_ON, per: [0, 0] };
+    PAN.push({ P: [corner([0, 0, 1]), corner([1, 0, 1]), corner([1, 0, 0]), corner([0, 0, 0])], col: C.blue.map((c) => c * range(0.04, 0.09)), env: ALWAYS, life: lf.life, per: lf.per, streak: 1, grad: 0.5, key: rnd() * 100 });
+  }
+  if (rnd() < 0.15) {
+    const lf = live ? { life: [ph + 2 * st, tin * 2, hold, tout], per: [P0 / Math.max(LIFEK, 1e-3), rnd() < 0.5 ? 1 : 0] } : { life: LIFE_ON, per: [0, 0] };
+    PAN.push({ P: [corner([0, 0, 1]), corner([1, 0, 1]), corner([1, 1, 1]), corner([0, 1, 1])], col: C.blue.map((c) => c * range(0.04, 0.08)), env: ALWAYS, life: lf.life, per: lf.per, streak: 0.8, grad: 0.3, key: rnd() * 100 });
+  }
+}
+for (let i = 0; i < Math.round(NR * 0.08); i++) {                                    // (b) pocos: el original casi no tiene líneas que converjan al punto de fuga fuera del piso
+  const side = rnd() < 0.7 ? 1 : -1, x = side * (0.3 + Math.pow(rnd(), 1.1) * (side > 0 ? 7 : 5));
+  const y = 1 + gauss() * 0.08 * Math.abs(x) * (side > 0 ? 1 : 0.5), z0 = -range(5, 26), z1 = Math.min(z0 + range(5, 30), 3);
+  const col = pickCol();
+  rail([x, y, z0], [x, y, z1], col, range(0.05, 0.25) * (col === C.yel ? 0.8 : 1), { pLive: 0.65 });
+}
+// el piso se ve iluminado al inicio (0–1.5 s), casi a oscuras en 2–3 s y vuelve al final
+const FLOOR_ENV = [E(-2, -1, 1.3, 1.9), E(-2, -1, 1.3, 1.9), E(3.2, 3.7), E(3.2, 3.7), ALWAYS];
+for (let i = 0; i < Math.round(NR * 0.3); i++) {                                     // (c) piso en D2
+  const d = 1.4 + 20 * Math.pow(rnd(), 0.8);
+  rail(...along([range(-2, 2) * d / 3, 0, -d], -range(2, 16) * d / 6, range(2, 16) * d / 6), pickW([[C.blue, 0.7], [C.viol, 0.25], [C.mag, 0.05]]), range(0.05, 0.18), { w: range(0.003, 0.007), halo: 4, noDots: true, env: FLOOR_ENV[i % 5], pLive: 0.85 });
+}
+for (let i = 0; i < Math.round(60 * DENS); i++) {                                    // (c) piso a lo largo de z: corren hacia la cámara
+  const x = range(-3, 3.5), z0 = -range(10, 40), z1 = Math.min(z0 + range(8, 40), 3);
+  seg([x, 0, z0], [x, 0, z1], pickW([[C.blue, 0.7], [C.viol, 0.25], [C.mag, 0.05]]), range(0.04, 0.11), { w: 0.006, halo: 5, taper: 0.2, env: FLOOR_ENV[i % 4], cyc: cyc(range(1.2, 3), range(0.3, 0.7), range(0.4, 0.8), 0) });
+}
+// filas de puntos sobre el piso, en la dirección D2: naranjas al inicio, azules y lila después; se encienden en ola
+for (let i = 0; i < Math.round(14 * DENS); i++) {
+  const d = range(1.8, 9), P = [range(-1, 2) * d / 3, range(0, 0.05), -d], n = Math.round(range(15, 45));
+  const env = i < 5 ? E(-2, -1, 0.9, 1.4) : i < 10 ? E(1.0, 1.6, 3.0, 3.6) : E(2.6, 3.2);
+  const col = i < 5 ? C.orange : pickW([[C.blue, 0.6], [C.viol, 0.25], [C.white, 0.15]]);
+  const step = 0.09 * d / 3 * range(0.8, 1.3), t0 = -range(0, 0.4) * n * step;
+  for (let k = 0; k < n; k++) dot(P.map((p, j) => p + D2[j] * (t0 + k * step)), col, range(0.25, 0.5), 0.012 * Math.sqrt(d / 3), { env, bokeh: i < 5, t0: env[0] > -1 ? env[0] + 0.6 * k / n : -10 });
+}
+// destellos: puntos blancos y lila sobre los rieles del haz; aparecen cuando el trazo de su riel pasa por ellos
+for (let i = 0; i < Math.round(420 * DENS); i++) {
+  const r = bandRails[Math.floor(rnd() * bandRails.length)], u = rnd();
+  dot(r.A.map((a, k) => a + (r.B[k] - a) * u), pickW([[C.white, 0.6], [C.viol, 0.25], [C.yel, 0.15]]), range(0.25, 0.8), range(0.006, 0.014), { env: r.env, lf: r.lf, u });
+}
+// capa cercana: unas pocas estelas anchas y desenfocadas muy cerca de la cámara (paralaje fuerte, profundidad)
+for (let i = 0; i < Math.round(14 * DENS); i++) {
+  const d = range(1.2, 2.2), y = 1 + range(-0.35, 0.2) * d;
+  const P = [range(-1.5, 2.5) * d / 3, Math.max(0.05, y), -d];
+  seg(...along(P, -range(2, 5) * d, range(2, 5) * d), pickW([[C.blue, 0.7], [C.viol, 0.27], [C.mag, 0.03]]), range(0.1, 0.2), { w: 0.004, halo: 6, taper: 0.35, cyc: cyc(range(1.8, 3.5), range(0.35, 0.7), range(0.5, 0.9)) });
+}
+
+// abanico del piso bajo el punto de fuga (fuerte en 0–1.5 s y de nuevo al final): líneas que se disparan desde el
+// horizonte hacia la cámara y se recogen enseguida
+for (let i = 0; i < 18; i++) {
+  const x = range(-1.6, 0.6), z0 = -range(15, 30);
+  const col = pickW([[C.blue, 0.65], [C.viol, 0.2], [C.yel, 0.08], [C.mag, 0.07]]);
+  seg([x, range(0, 0.1), z0], [x, 0, 3], col, range(0.35, 0.7), { w: range(0.006, 0.014), halo: 7, env: E(-2, -1, 1.4, 2.1), taper: 0.25, cyc: cyc(range(0.9, 1.8), range(0.25, 0.5), range(0.3, 0.6), 0) });
+}
+for (let i = 0; i < 12; i++) {
+  const x = range(0.2, 2.6), z0 = -range(15, 30);
+  seg([x, 0, z0], [x, 0, 3], pickW([[C.blue, 0.75], [C.viol, 0.25]]), range(0.3, 0.55), { w: 0.006, halo: 6, env: E(3.15, 3.7), taper: 0.25, cyc: cyc(range(0.9, 1.8), range(0.25, 0.5), range(0.3, 0.6), 0) });
+}
+// columnas punteadas del piso (2–3.6 s) y filas de puntos azules a la derecha (final)
+for (let i = 0; i < Math.round(12 * DENS); i++) {
+  const x = range(-0.7, 1.8), z0 = -range(4, 14), t0 = range(1.4, 2.2);
+  for (let z = z0; z < 2; z += range(0.3, 0.5)) dot([x, 0, z], pickW([[C.blue, 0.6], [C.white, 0.3], [C.yel, 0.1]]), range(0.2, 0.45), 0.01, { env: E(1.4, 2.0, 3.6, 4.2), t0: t0 + 0.4 * (z - z0) / (2 - z0) });
+}
+for (let i = 0; i < Math.round(6 * DENS); i++) {
+  const x = range(1.4, 3.6), y = range(0, 0.25), z0 = -range(6, 14);
+  for (let z = z0; z < 2; z += 0.17) dot([x, y, z], C.blue, range(0.3, 0.55), 0.022, { env: E(3.1, 3.6), bokeh: true, t0: 3.0 + 0.5 * (z - z0) / (2 - z0) });
+}
+// columnas punteadas verticales arriba a la izquierda (se encienden de abajo hacia arriba)
+for (let i = 0; i < 8; i++) {
+  const x = range(-3.2, -1.2), z = -range(5, 12), y0 = range(1.2, 2), y1 = y0 + range(1, 3);
+  const env = i < 4 ? E(-2, -1, 1.2, 1.8) : E(2.4, 3.0);
+  for (let y = y0; y < y1; y += 0.14) dot([x, y, z], pickW([[C.white, 0.5], [C.yel, 0.3], [C.blue, 0.2]]), range(0.3, 0.6), 0.011, { env, t0: env[0] > -1 ? env[0] + 0.5 * (y - y0) / (y1 - y0) : -10 });
+}
+
+// --- 0–1.6 s: muro derecho de contenedores rosados con pilares de luz (sd = 0.5) ---
+const ENV_A = E(-2, -1, 1.15, 1.5);
+PANEL(0.5, 3.6, [[1075, 55], [1302, 20], [1302, 235], [1095, 315]], C.pink, 0.17, { env: ENV_A, streak: 1, dir: 0 });
+PANEL(0.5, 5.5, [[935, 0], [1030, 0], [1030, 70], [935, 80]], C.pink, 0.42, { env: ENV_A, streak: 0.4, grad: 0.2, dir: 1 });
+PANEL(0.5, 4.4, [[800, 70], [1000, 10], [1000, 120], [815, 200]], C.mag, 0.07, { env: ENV_A, dir: 0 });
+L(0.5, [1040, 75, 3.6], [1090, 335, 3.6], C.white, 0.75, { w: 0.007, halo: 8, env: ENV_A, taper: 0.15 });
+L(0.5, [1050, 75, 3.6], [1100, 330, 3.6], C.pink, 0.35, { w: 0.01, halo: 10, env: ENV_A, taper: 0.15, dir: 1 });
+L(0.5, [1215, 25, 3.2], [1255, 250, 3.2], C.pink, 0.5, { w: 0.006, halo: 7, env: ENV_A, taper: 0.15 });
+L(0.5, [1110, 0, 3.4], [1145, 175, 3.4], C.mag, 0.4, { w: 0.005, halo: 6, env: ENV_A, taper: 0.1, dir: 1 });
+L(0.5, [790, 65, 4.4], [835, 215, 4.4], C.pink, 0.4, { w: 0.005, halo: 5, env: ENV_A });
+L(0.5, [790, 65, 4.4], [1000, 5, 4.4], C.pink, 0.4, { w: 0.005, halo: 5, env: ENV_A });
+L(0.5, [835, 215, 4.4], [1060, 160, 4.4], C.mag, 0.25, { w: 0.005, halo: 5, env: ENV_A });
+L(0.5, [640, 95, 6], [662, 205, 6], C.pink, 0.4, { w: 0.005, halo: 5, env: E(-2, -1, 2.0, 2.5) });
+// muro izquierdo: panel rosado, pilar blanco, caja magenta y una raya magenta brillante
+PANEL(0.5, 4, [[95, 95], [245, 120], [285, 285], [140, 285]], C.pink, 0.15, { env: ENV_A });
+PANEL(0.5, 4, [[172, 205], [222, 210], [228, 285], [178, 285]], C.mag, 0.55, { env: ENV_A, streak: 0.3, grad: 0.2 });
+L(0.5, [165, 10, 4], [212, 190, 4], C.white, 0.7, { w: 0.007, halo: 8, env: ENV_A, taper: 0.15 });
+L(0.5, [0, 295, 3], [300, 245, 3], C.mag, 0.6, { w: 0.008, halo: 9, env: ENV_A, taper: 0.1, dir: 1 });
+L(0.5, [0, 345, 3], [230, 290, 3], C.pink, 0.4, { w: 0.006, halo: 8, env: ENV_A, taper: 0.1, dir: 1 });
+for (let i = 0; i < 9; i++) dot(W(0.5, 112 + i * 1.5, 150 + i * 17, 4), C.white, 0.6, 0.008, { env: ENV_A });
+
+// rayos amarillos cerca del punto de fuga (0.3–2.5 s): brotan desde el centro, escalonados
+for (let i = 0; i < 16; i++) {
+  const a = range(-165, -15) * D2R, l = range(25, 85), t = range(0.15, 0.6);
+  L(1, [400, 185, 18], [400 + Math.cos(a) * l, 185 + Math.sin(a) * l, 18], C.yel, range(0.3, 0.55), { w: 0.02, halo: 4, env: E(t, t + 0.4, 2.0 + range(0, 0.4), 2.7), taper: 0.5 });
+}
+// rayas amarillas largas (1 s): se trazan desde el punto de fuga hacia afuera
+L(1, [505, 230, 5], [1000, 300, 5], C.yel, 0.55, { w: 0.006, halo: 6, env: E(0.3, 0.7, 2.2, 2.7), taper: 0.15 });
+L(1, [520, 212, 6], [1060, 55, 6], C.yel, 0.45, { w: 0.006, halo: 6, env: E(0.4, 0.8, 2.2, 2.7), taper: 0.15 });
+L(1, [455, 245, 6], [760, 255, 6], C.yel, 0.35, { w: 0.005, halo: 5, env: E(0.5, 0.9, 2.4, 2.9), taper: 0.15 });
+// nodos blancos brillantes en columna (0.6–3 s), uno tras otro
+[[880, 60], [900, 160], [900, 180], [840, 225], [912, 243], [855, 300], [885, 318], [870, 290]].forEach(([x, y], i) => {
+  dot(W(1, x, y, 5), C.white, 1.0, 0.016, { env: E(0.4 + i * 0.06, 0.9 + i * 0.06, 2.6 + i * 0.05, 3.2) });
+});
+// cadenas de puntos (bokeh): naranja tenue al inicio, roja grande que crece hacia el punto de fuga, roja tenue al final
+CHAIN(0, [650, 470, 3.2], [1302, 268, 3.2], 26, C.orange, 0.35, 0.012, { bokeh: true, env: E(-2, -1, 0.5, 0.9) });
+CHAIN(1.2, [1302, 345, 2.4], [640, 545, 2.4], 28, C.red, 0.85, 0.016, { bokeh: true, env: E(0.4, 0.7, 2.4, 2.9), draw: [0.3, 1.5] });
+CHAIN(3.8, [200, 470, 3], [820, 300, 3], 30, C.red, 0.3, 0.011, { bokeh: true, env: E(3.0, 3.6) });
+CHAIN(3.8, [330, 478, 3.3], [900, 330, 3.3], 26, C.red, 0.2, 0.01, { bokeh: true, env: E(3.2, 3.8) });
+
+// --- 1.5–4 s: escalones magenta, cajas azules y trazos amarillos (los contornos corren por las aristas) ---
+const ENV_B = E(1.35, 1.9, 3.7, 4.2);
+POLY(2.5, 6, [[640, 100], [700, 88], [705, 72], [745, 66]], C.blue, 0.5, { w: 0.007, halo: 6, env: ENV_B });
+POLY(2.5, 6, [[668, 95], [728, 90], [732, 108], [780, 110], [790, 140], [750, 140]], C.mag, 0.7, { w: 0.008, halo: 8, env: E(1.45, 2.0, 3.7, 4.2) });
+L(2.5, [722, 100, 6], [738, 180, 6], C.mag, 0.7, { w: 0.009, halo: 9, env: E(1.6, 2.1, 3.7, 4.2) });
+PANEL(2.5, 6, [[700, 95], [780, 108], [790, 140], [705, 150]], C.mag, 0.12, { env: E(1.6, 2.2, 3.7, 4.2) });
+PANEL(2.5, 6.5, [[600, 70], [670, 62], [675, 125], [608, 135]], C.blue, 0.22, { env: E(1.3, 1.8), streak: 0.5 });
+POLY(2.5, 6.5, [[600, 70], [670, 62], [675, 125], [608, 135], [600, 70]], C.blue, 0.4, { w: 0.007, halo: 6, env: E(1.2, 1.7) });
+POLY(3.5, 6.2, [[640, 125], [660, 110], [665, 92], [690, 90]], C.white, 0.5, { w: 0.005, halo: 5, env: E(2.6, 3.1) });
+// soporte magenta en escuadra a la izquierda
+POLY(2.5, 3.5, [[0, 255], [70, 232], [62, 168], [102, 160]], C.mag, 0.85, { w: 0.008, halo: 9, env: ENV_B });
+PANEL(2.5, 3.5, [[0, 245], [62, 228], [70, 232], [0, 262]], C.mag, 0.25, { env: E(1.5, 2.0, 3.7, 4.2), streak: 0.3, dir: 0 });
+// escalera amarillo-blanca abajo a la izquierda
+POLY(2.5, 3.2, [[150, 400], [158, 362], [190, 352], [200, 318], [238, 310], [246, 282], [285, 274]], C.yel, 0.6, { w: 0.006, halo: 6, env: E(1.4, 2.1, 3.7, 4.2) });
+POLY(2.5, 3.4, [[168, 410], [176, 372], [208, 362], [218, 328], [256, 320], [264, 292], [300, 284]], C.white, 0.35, { w: 0.005, halo: 5, env: E(1.55, 2.2, 3.7, 4.2) });
+// verticales magenta abajo a la izquierda y contenedor azul vertical
+L(2.5, [170, 325, 3], [205, 478, 3], C.mag, 0.7, { w: 0.008, halo: 8, env: ENV_B, taper: 0.1 });
+L(2.5, [420, 300, 7], [432, 420, 7], C.mag, 0.35, { w: 0.008, halo: 6, env: ENV_B, taper: 0.3 });
+PANEL(2.5, 3.6, [[262, 165], [295, 175], [308, 360], [272, 350]], C.blue, 0.4, { env: E(1.4, 1.9, 3.6, 4.1), streak: 1, grad: 0.3, dir: 0 });
+L(2.5, [292, 170, 3.6], [305, 362, 3.6], C.blue, 0.6, { w: 0.007, halo: 8, env: E(1.4, 1.9, 3.6, 4.1) });
+// trazos azules arriba: diagonal y línea izquierda
+L(3, [505, 132, 7], [665, 0, 7], C.blue, 0.75, { w: 0.008, halo: 7, env: E(2.4, 2.9) });
+L(3, [60, 150, 5], [275, 185, 5], C.blue, 0.55, { w: 0.007, halo: 8, env: E(2.4, 2.9, 3.7, 4.1), dir: 1 });
+L(4, [820, 40, 7], [1000, 0, 7], C.blue, 0.6, { w: 0.008, halo: 7, env: E(2.6, 3.1) });
+// línea punteada azul tenue arriba a la izquierda (2 s)
+CHAIN(2, [0, 80, 8], [460, 18, 8], 40, C.blue, 0.4, 0.012, { env: E(1.4, 1.9, 3.0, 3.5) });
+// resplandor violeta en el punto de fuga (2.6–4 s)
+dot(W(3.5, 440, 220, 10), C.viol, 0.6, 0.12, { env: E(2.5, 3.1) });
+for (let i = 0; i < 12; i++) {
+  const a = range(0, 360) * D2R, l = range(15, 45), t = range(2.5, 2.9);
+  L(3.5, [440, 220, 10], [440 + Math.cos(a) * l, 220 + Math.sin(a) * l, 10], C.viol, range(0.3, 0.5), { w: 0.02, halo: 3, env: E(t, t + 0.4), taper: 0.5 });
+}
+
+// ---------- Renderer ----------
+const canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, preserveDrawingBuffer: !Q.has('play') });
+renderer.setPixelRatio(Q.has('play') ? Math.min(2, devicePixelRatio) : 1);
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera();
+camera.rotation.order = 'ZYX';
+const NEAR = 0.02;
+
+const U = { uS: { value: 0 }, uK: { value: 1 }, uF: { value: F }, uRes: { value: new THREE.Vector2(1, 1) }, uNear: { value: 0.25 }, uDof: { value: DOF }, uFocus: { value: 11 } };
+const ENVGLSL = `float env(vec4 e, float s) { return smoothstep(e.x, e.y, s) * (1.0 - smoothstep(e.z, e.w, s)); }`;
+// Ciclo de vida: devuelve (lo, hi, alfa, avance de la punta). La punta usa suavizado de salida (cúbico), la cola de entrada y salida.
+const LIFEGLSL = `
+  float eOut(float x) { x = clamp(x, 0.0, 1.0); float y = 1.0 - x; return 1.0 - y * y * y; }
+  float eIO(float x) { x = clamp(x, 0.0, 1.0); return x < 0.5 ? 4.0 * x * x * x : 1.0 - pow(-2.0 * x + 2.0, 3.0) * 0.5; }
+  vec4 life(vec4 L, float P, float s) {
+    float ls = s - L.x;
+    if (P > 0.0) ls = mod(ls, P);
+    float end = L.y + L.z + L.w;
+    if (ls < 0.0 || ls > end) return vec4(0.0, 0.0, 0.0, 1.0);
+    float hi = L.y > 0.0 ? eOut(ls / L.y) : 1.0;
+    float lo = eIO((ls - L.y - L.z) / L.w);
+    float a = (L.y > 0.0 ? smoothstep(0.0, max(L.y * 0.5, 0.04), ls) : 1.0) * (1.0 - 0.55 * smoothstep(0.0, 1.0, (ls - L.y - L.z) / L.w));
+    return vec4(lo, hi, a, L.y > 0.0 ? clamp(ls / L.y, 0.0, 1.0) : 1.0);
+  }
+  // desenfoque por profundidad (px de referencia) a distancia w de la cámara
+  float defocus(float w, float F, float focus, float k) { return k * min(6.0, 0.009 * F * abs(1.0 / w - 1.0 / focus)); }`;
+const OFF = `gl_Position = vec4(2.0, 2.0, 2.0, 1.0);`;
+const addMat = (vs, fs) => new THREE.ShaderMaterial({ uniforms: U, vertexShader: vs, fragmentShader: fs, transparent: true, side: THREE.DoubleSide, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending });
+
+// --- Contenedores: cuadriláteros translúcidos con rayado horizontal (estela), revelados con un barrido ---
+{
+  const n = PAN.length, pos = new Float32Array(n * 12), uv = new Float32Array(n * 8), col = new Float32Array(n * 12), env = new Float32Array(n * 16), prm = new Float32Array(n * 12), lf = new Float32Array(n * 16), pr = new Float32Array(n * 8), idx = [];
+  PAN.forEach((p, i) => {
+    const UV = [[0, 0], [1, 0], [1, 1], [0, 1]];
+    for (let k = 0; k < 4; k++) {
+      const v = i * 4 + k;
+      pos.set(p.P[k], v * 3); uv.set(UV[k], v * 2); col.set(p.col, v * 3);
+      env.set(p.env, v * 4); prm.set([p.streak, p.grad, p.key], v * 3); lf.set(p.life, v * 4); pr.set(p.per, v * 2);
+    }
+    idx.push(i * 4, i * 4 + 1, i * 4 + 2, i * 4, i * 4 + 2, i * 4 + 3);
+  });
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('aUv', new THREE.BufferAttribute(uv, 2));
+  g.setAttribute('aCol', new THREE.BufferAttribute(col, 3)); g.setAttribute('aEnv', new THREE.BufferAttribute(env, 4)); g.setAttribute('aPrm', new THREE.BufferAttribute(prm, 3));
+  g.setAttribute('aLife', new THREE.BufferAttribute(lf, 4)); g.setAttribute('aPer', new THREE.BufferAttribute(pr, 2));
+  g.setIndex(idx);
+  const m = new THREE.Mesh(g, addMat(`
+    attribute vec2 aUv, aPer; attribute vec3 aCol, aPrm; attribute vec4 aEnv, aLife; uniform float uS;
+    varying vec2 vUv; varying vec3 vCol, vPrm; varying vec3 vWin; ${ENVGLSL} ${LIFEGLSL}
+    void main() {
+      vec4 lw = life(aLife, aPer.x, uS);
+      vUv = aUv; vPrm = aPrm; vCol = aCol * env(aEnv, uS) * lw.z;
+      vWin = vec3(lw.x, lw.y, aPer.y);
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }`, `
+    varying vec2 vUv; varying vec3 vCol, vPrm, vWin;
+    float h1(float x) { return fract(sin(x * 91.17 + vPrm.z) * 43758.5453); }
+    void main() {
+      float x = vWin.z > 0.5 ? 1.0 - vUv.x : vUv.x;                       // dirección del barrido
+      float row = floor(vUv.y * 46.0);
+      float jag = 0.06 * (h1(row * 3.1) - 0.5);                            // borde del barrido deshilachado por filas (estela)
+      float win = smoothstep(vWin.x - 0.08, vWin.x + 0.02, x + jag) * (1.0 - smoothstep(vWin.y - 0.02, vWin.y + 0.08, x + jag));
+      float st = mix(1.0, 0.6 + 0.8 * h1(row) * (0.6 + 0.4 * h1(floor(vUv.x * 5.0) + row * 7.0)), vPrm.x);
+      float edge = smoothstep(0.0, 0.06, vUv.x) * smoothstep(1.0, 0.94, vUv.x) * smoothstep(0.0, 0.05, vUv.y) * smoothstep(1.0, 0.95, vUv.y);
+      float g = mix(1.0, 1.0 - vPrm.y, vUv.y);
+      gl_FragColor = vec4(vCol * st * edge * g * win, 1.0);
+    }`));
+  m.frustumCulled = false; m.renderOrder = 0; scene.add(m);
+}
+
+// --- Cintas de luz (líneas con perfil gaussiano y halo) ---
+// Cada línea se parte en NP tramos (en el espacio de la cámara, tras recortarla al tramo visible de su ciclo y contra el
+// plano cercano), así el ancho sigue la perspectiva. El ancho suma el desenfoque por profundidad conservando la energía.
+{
+  const NP = 8, n = SEG.length * NP, nv = n * 4;
+  const A = new Float32Array(nv * 3), B = new Float32Array(nv * 3), Cc = new Float32Array(nv * 4), col = new Float32Array(nv * 3), Wd = new Float32Array(nv * 3), env = new Float32Array(nv * 4), lf = new Float32Array(nv * 4), pr = new Float32Array(nv * 2), idx = new Uint32Array(n * 6);
+  const CORN = [[0, -1], [0, 1], [1, -1], [1, 1]];
+  SEG.forEach((s, j) => {
+    for (let q = 0; q < NP; q++) {
+      const i = j * NP + q;
+      for (let k = 0; k < 4; k++) {
+        const v = i * 4 + k;
+        A.set(s.A, v * 3); B.set(s.B, v * 3); Cc.set([...CORN[k], q / NP, (q + 1) / NP], v * 4); col.set(s.col, v * 3); Wd.set([s.w, s.halo, s.taper], v * 3); env.set(s.env, v * 4); lf.set(s.life, v * 4); pr.set(s.per, v * 2);
+      }
+      idx.set([i * 4, i * 4 + 1, i * 4 + 2, i * 4 + 2, i * 4 + 1, i * 4 + 3], i * 6);
+    }
+  });
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(A, 3)); g.setAttribute('aB', new THREE.BufferAttribute(B, 3)); g.setAttribute('aC', new THREE.BufferAttribute(Cc, 4));
+  g.setAttribute('aCol', new THREE.BufferAttribute(col, 3)); g.setAttribute('aW', new THREE.BufferAttribute(Wd, 3)); g.setAttribute('aEnv', new THREE.BufferAttribute(env, 4));
+  g.setAttribute('aLife', new THREE.BufferAttribute(lf, 4)); g.setAttribute('aPer', new THREE.BufferAttribute(pr, 2));
+  g.setIndex(new THREE.BufferAttribute(idx, 1));
+  const m = new THREE.Mesh(g, addMat(`
+    attribute vec3 aB, aCol, aW; attribute vec4 aC, aEnv, aLife; attribute vec2 aPer;
+    uniform float uS, uK, uF, uNear, uDof, uFocus; uniform vec2 uRes;
+    varying vec3 vCol; varying float vD, vCore, vHalo, vU, vW, vHead; varying vec2 vFade; ${ENVGLSL} ${LIFEGLSL}
+    void main() {
+      vec3 P0 = position, P1 = aB;
+      if (aPer.y > 0.5) { P0 = aB; P1 = position; }
+      vec4 lw = life(aLife, aPer.x, uS);
+      float e = env(aEnv, uS) * lw.z * step(0.002, lw.y - lw.x);
+      vec4 va = modelViewMatrix * vec4(mix(P0, P1, lw.x), 1.0), vb = modelViewMatrix * vec4(mix(P0, P1, lw.y), 1.0);
+      vCol = vec3(0.0); vD = 0.0; vCore = 1.0; vHalo = 1.0; vU = 0.0; vW = 1.0; vHead = 0.0; vFade = vec2(0.0);
+      if ((va.z > -uNear && vb.z > -uNear) || e <= 0.0) { ${OFF} return; }
+      float clipA = step(-uNear, va.z), clipB = step(-uNear, vb.z);   // una punta recortada por el plano cercano no se afina
+      if (va.z > -uNear) va = mix(va, vb, (va.z + uNear) / (va.z - vb.z));
+      if (vb.z > -uNear) vb = mix(vb, va, (vb.z + uNear) / (vb.z - va.z));
+      vec4 pa = mix(va, vb, aC.z), pb = mix(va, vb, aC.w);            // este tramo
+      vec4 ca = projectionMatrix * pa, cb = projectionMatrix * pb;
+      vec2 sa = ca.xy / ca.w * uRes * 0.5, sb = cb.xy / cb.w * uRes * 0.5;
+      vec2 dv = sb - sa; float len = length(dv);
+      vec2 dir = len > 1e-4 ? dv / len : vec2(1.0, 0.0), nr = vec2(-dir.y, dir.x);
+      vec4 c = aC.x < 0.5 ? ca : cb;
+      float hw = min(aW.x * uF / c.w, 5.0);                          // medio ancho nítido (px de referencia)
+      float bl = defocus(c.w, uF, uFocus, uDof);
+      float core0 = max(hw, 0.7), core = sqrt(core0 * core0 + bl * bl);
+      float amp = min(1.0, hw / 0.7) * core0 / core;                  // misma energía: más ancho, más tenue
+      float halo = sqrt(aW.y * aW.y + 4.0 * bl * bl);
+      core *= uK; halo *= uK;
+      float ext = max(core * 2.5, halo * 2.2) + 1.0;
+      // los tramos se solapan un poco en las uniones; en las puntas reales se extiende medio núcleo
+      c.xy += (nr * aC.y * ext + dir * (aC.x * 2.0 - 1.0) * core * 0.5) / (uRes * 0.5) * c.w;
+      gl_Position = c;
+      float w = c.w; vW = w;
+      vD = aC.y * ext * w; vCore = core * w; vHalo = max(halo, 0.5) * w; vU = mix(aC.z, aC.w, aC.x) * w;
+      // mientras se traza, la cola se afina más (cometa); al recogerse, la cola se desvanece
+      float tail = aW.z + 0.35 * (1.0 - lw.w) + 0.3 * step(0.001, lw.x);
+      vFade = vec2(min(0.9, tail) * (1.0 - clipA), aW.z * (1.0 - clipB));
+      vHead = (1.0 - lw.w) * w;
+      vCol = aCol * e * amp * 1.3 * exp(-max(0.0, w - 3.0) / 9.0) * w;
+    }`, `
+    varying vec3 vCol; varying float vD, vCore, vHalo, vU, vW, vHead; varying vec2 vFade;
+    void main() {
+      float iw = 1.0 / vW, d = vD * iw, core = vCore * iw, halo = vHalo * iw, u = vU * iw, d2 = d * d;
+      float a = exp(-d2 / (core * core)) + 0.08 * exp(-d2 / (halo * halo));
+      float t = (vFade.x > 0.0 ? smoothstep(0.0, vFade.x, u) : 1.0) * (vFade.y > 0.0 ? smoothstep(1.0, 1.0 - vFade.y, u) : 1.0);
+      float head = 1.0 + 0.6 * vHead * iw * smoothstep(0.7, 1.0, u);   // la punta que avanza brilla un poco más
+      gl_FragColor = vec4(vCol * iw * a * t * head, 1.0);
+    }`));
+  m.frustumCulled = false; m.renderOrder = 1; scene.add(m);
+}
+
+// --- Puntos (brillos y bokeh), instanciados ---
+{
+  const n = DOT.length;
+  const g = new THREE.InstancedBufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 1, -1, 0, -1, 1, 0, 1, 1, 0]), 3));
+  g.setIndex([0, 1, 2, 2, 1, 3]);
+  const P = new Float32Array(n * 3), col = new Float32Array(n * 3), sz = new Float32Array(n * 3), env = new Float32Array(n * 4), lf = new Float32Array(n * 4), pr = new Float32Array(n * 3);
+  DOT.forEach((d, i) => { P.set(d.P, i * 3); col.set(d.col, i * 3); sz.set([d.size, d.type, d.t0], i * 3); env.set(d.env, i * 4); lf.set(d.life, i * 4); pr.set(d.per, i * 3); });
+  g.setAttribute('iP', new THREE.InstancedBufferAttribute(P, 3)); g.setAttribute('iCol', new THREE.InstancedBufferAttribute(col, 3));
+  g.setAttribute('iSz', new THREE.InstancedBufferAttribute(sz, 3)); g.setAttribute('iEnv', new THREE.InstancedBufferAttribute(env, 4));
+  g.setAttribute('iLife', new THREE.InstancedBufferAttribute(lf, 4)); g.setAttribute('iPer', new THREE.InstancedBufferAttribute(pr, 3));
+  g.instanceCount = n;
+  const m = new THREE.Mesh(g, addMat(`
+    attribute vec3 iP, iCol, iSz, iPer; attribute vec4 iEnv, iLife;
+    uniform float uS, uK, uF, uNear, uDof, uFocus; uniform vec2 uRes;
+    varying vec3 vCol; varying vec2 vQ; varying float vR, vType; ${ENVGLSL} ${LIFEGLSL}
+    void main() {
+      vec4 lw = life(iLife, iPer.x, uS);
+      float u = iPer.y > 0.5 ? 1.0 - iPer.z : iPer.z;
+      float on = smoothstep(lw.x - 0.01, lw.x + 0.03, u) * (1.0 - smoothstep(lw.y - 0.03, lw.y + 0.01, u));
+      float e = env(iEnv, uS) * smoothstep(iSz.z, iSz.z + 0.15, uS) * lw.z * on;
+      vec4 v = modelViewMatrix * vec4(iP, 1.0);
+      vCol = vec3(0.0); vQ = vec2(0.0); vR = 1.0; vType = iSz.y;
+      if (v.z > -uNear || e <= 0.0) { ${OFF} return; }
+      vec4 c = projectionMatrix * v;
+      float r = min(iSz.x * uF / c.w, 14.0), bl = defocus(c.w, uF, uFocus, uDof) * 0.8;
+      float r0 = max(r, 0.8), rr = sqrt(r0 * r0 + bl * bl);
+      float amp = min(1.0, (r / 0.8) * (r / 0.8)) * (r0 / rr) * (r0 / rr);
+      rr *= uK;
+      float ext = rr * (iSz.y > 0.5 ? 1.5 : 3.0);
+      c.xy += position.xy * ext / (uRes * 0.5) * c.w;
+      gl_Position = c; vQ = position.xy * ext; vR = rr; vCol = iCol * e * amp * exp(-max(0.0, c.w - 3.0) / 9.0);
+    }`, `
+    varying vec3 vCol; varying vec2 vQ; varying float vR, vType;
+    void main() {
+      float d = length(vQ);
+      float a = vType > 0.5 ? smoothstep(vR, vR * 0.6, d) * 0.75 + 0.25 * exp(-d * d / (vR * vR))
+                            : exp(-d * d / (vR * vR * 0.6)) + 0.15 * exp(-d * d / (vR * vR * 5.0));
+      gl_FragColor = vec4(vCol * a, 1.0);
+    }`));
+  m.frustumCulled = false; m.renderOrder = 2; scene.add(m);
+}
+
+// ---------- Pase final: fondo medido + compresión de brillos como el original ----------
+const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4, depthBuffer: false });
+const post = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
+  uniforms: { tSrc: { value: rt.texture }, uDim: { value: DIM }, uDir: { value: new THREE.Vector2() }, uMix: { value: 0.4 * BLUR } }, depthTest: false, depthWrite: false,
+  vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: `
+    uniform sampler2D tSrc; uniform float uDim, uMix; uniform vec2 uDir; varying vec2 vUv;
+    const vec3 BG = vec3(7.0, 9.0, 36.0) / 255.0;
+    const vec3 M = vec3(0.33, 0.27, 0.46);                // techo por canal: los picos del original rondan rgb(88,82,130)
+    void main() {
+      // estela de movimiento: desenfoque direccional a lo largo del horizonte, mezclado con la imagen nítida
+      vec3 bl = vec3(0.0); float ws = 0.0;
+      for (int i = -7; i <= 7; i++) { float w = exp(-float(i * i) / 24.0); bl += texture2D(tSrc, vUv + uDir * float(i)).rgb * w; ws += w; }
+      vec3 c = max(mix(texture2D(tSrc, vUv).rgb, bl / ws, uMix), 0.0) * uDim;
+      vec3 col = BG + M * (1.0 - exp(-c / M));
+      col += (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;   // tramado
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+}));
+post.frustumCulled = false;
+const postScene = new THREE.Scene(); postScene.add(post);
+const postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+// ---------- Tiempo ----------
+const camSpeed = (s) => Math.hypot(keyInterp(VZ, s) * 2.5, keyInterp(VX, s) * 4, keyInterp(VR, s) * 0.08);
+function seek(sec) {
+  const T = (((sec % DUR) + DUR) % DUR);
+  const s = SPAN * (1 - Math.abs(1 - 2 * T / DUR));       // ida y vuelta: 0 → 4 → 0
+  U.uS.value = s;
+  camera.position.set(camX(s), camY(s), camZ(s));
+  camera.rotation.set(0, 0, -rollAt(s));
+  camera.updateMatrixWorld(true);
+  renderer.setRenderTarget(rt); renderer.setClearColor(0x000000, 1); renderer.clear(); renderer.render(scene, camera);
+  const r = rollAt(s), len = 2.2 * U.uK.value * (0.55 + 0.6 * Math.min(1.2, camSpeed(s)));   // px por muestra: más largo cuanto más rápido va la cámara
+  post.material.uniforms.uDir.value.set(Math.cos(r) * len / U.uRes.value.x, Math.sin(r) * len / U.uRes.value.y);
+  renderer.setRenderTarget(null); renderer.render(postScene, postCam);
+}
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false);
+  const buf = renderer.getDrawingBufferSize(new THREE.Vector2());
+  rt.setSize(buf.x, buf.y);
+  U.uRes.value.copy(buf); U.uK.value = buf.y / REF.h;
+  const vw = REF.h * w / h, xL = REF.w / 2 - vw / 2, xR = REF.w / 2 + vw / 2;   // escala por altura; en pantallas angostas se recortan los lados
+  const n = NEAR;
+  camera.projectionMatrix.makePerspective((xL - VPX) / F * n, (xR - VPX) / F * n, VPY / F * n, (VPY - REF.h) / F * n, n, 400);
+  camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+}
+
+resize();
+renderer.autoClear = false;
+let lastT = qn('t', 0);
+addEventListener('resize', () => { resize(); seek(lastT); });
+window.DUR = DUR;
+window.seek = (s) => { lastT = s; seek(s); };
+window.stats = { segs: SEG.length, dots: DOT.length, panels: PAN.length };
+window.seek(lastT);
+if (Q.has('play')) {
+  const t0 = performance.now() - lastT * 1000;
+  const loop = (now) => { window.seek(((now - t0) / 1000) % DUR); requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>

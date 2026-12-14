@@ -1,0 +1,192 @@
+{
+  "_comment": "Manifiesto del visor (index.html). project = carpeta con composition.html (null = pendiente). original = archivo en la carpeta de videos (STRATIS_VIDEOS).",
+  "banners": [
+    {
+      "id": "light-flow",
+      "title": "Accelerating Kyc Validations For A Global Financial Services Company",
+      "original": "Banner Accelerating Kyc Validations For A Global Financial Services Company.mp4",
+      "project": "light-flow"
+    },
+    {
+      "id": "hud-loop",
+      "title": "Agile Consulting Methodology",
+      "original": "Banner Agile Consulting Methodology.mp4",
+      "project": "hud-loop"
+    },
+    {
+      "id": "data-tunnel",
+      "title": "Ai Delivery Teams",
+      "original": "Banner Ai Delivery Teams.mp4",
+      "project": "data-tunnel"
+    },
+    {
+      "id": "hex-grid",
+      "title": "Ai Engineering",
+      "original": "Banner Ai Engineering.mp4",
+      "project": "hex-grid"
+    },
+    {
+      "id": "ai-tunnel",
+      "title": "Ai Studios",
+      "original": "Banner Ai Studios.mp4",
+      "project": "ai-tunnel"
+    },
+    {
+      "id": "ai-enabled-squads-for-continuous-delivery-capacity",
+      "title": "Ai-Enabled Squads For Continuous Delivery Capacity",
+      "original": "Banner Ai-Enabled Squads For Continuous Delivery Capacity.mp4",
+      "project": "ai-enabled-squads-for-continuous-delivery-capacity"
+    },
+    {
+      "id": "auto-finance",
+      "title": "Auto Finance",
+      "original": "Banner Auto Finance.mp4",
+      "project": "auto-finance"
+    },
+    {
+      "id": "banking",
+      "title": "Banking",
+      "original": "Banner Banking.mp4",
+      "project": "banking"
+    },
+    {
+      "id": "business-agility-consulting-for-enterprise-delivery",
+      "title": "Business Agility Consulting For Enterprise Delivery",
+      "original": "Banner Business Agility Consulting For Enterprise Delivery.mp4",
+      "project": "business-agility-consulting-for-enterprise-delivery"
+    },
+    {
+      "id": "client-success-stories",
+      "title": "Client Success Stories",
+      "original": "Banner Client Success Stories.mp4",
+      "project": "client-success-stories"
+    },
+    {
+      "id": "connecting-performance-and-transformation",
+      "title": "Connecting Performance And Transformation",
+      "original": "Banner Connecting Performance And Transformation.mp4",
+      "project": "connecting-performance-and-transformation"
+    },
+    {
+      "id": "data-strategy-and-analytics-for-ai-ready-operations",
+      "title": "Data Strategy And Analytics For Ai-Ready Operations",
+      "original": "Banner Data Strategy And Analytics For Ai-Ready Operations.mp4",
+      "project": "data-strategy-and-analytics-for-ai-ready-operations"
+    },
+    {
+      "id": "embedded-specialists-for-business-and-technology-roles",
+      "title": "Embedded Specialists For Business And Technology Roles",
+      "original": "Banner Embedded Specialists For Business And Technology Roles.mp4",
+      "project": "embedded-specialists-for-business-and-technology-roles"
+    },
+    {
+      "id": "energy",
+      "title": "Energy",
+      "original": "Banner Energy.mp4",
+      "project": "energy"
+    },
+    {
+      "id": "enterprise-architecture-assessment-for-ai-ready-transformation",
+      "title": "Enterprise Architecture Assessment For Ai-Ready Transformation",
+      "original": "Banner Enterprise Architecture Assessment For Ai-Ready Transformation.mp4",
+      "project": "enterprise-architecture-assessment-for-ai-ready-transformation"
+    },
+    {
+      "id": "estratis-an-ai-platform-for-talent-performance-and-compliance",
+      "title": "Estratis An Ai Platform For Talent, Performance, And Compliance",
+      "original": "Banner Estratis An Ai Platform For Talent, Performance, And Compliance.mp4",
+      "project": "estratis-an-ai-platform-for-talent-performance-and-compliance"
+    },
+    {
+      "id": "global-delivery-models-onshore-nearshore-offshore-and-hybrid",
+      "title": "Global Delivery Models Onshore, Nearshore,Offshore, And Hybrid",
+      "original": "Banner Global Delivery Models Onshore, Nearshore,Offshore, And Hybrid.mp4",
+      "project": "global-delivery-models-onshore-nearshore-offshore-and-hybrid"
+    },
+    {
+      "id": "industries",
+      "title": "Industries",
+      "original": "Banner Industries.mp4",
+      "project": "industries"
+    },
+    {
+      "id": "insurance",
+      "title": "Insurance",
+      "original": "Banner Insurance.mp4",
+      "project": "insurance"
+    },
+    {
+      "id": "intelligent-process-automation-for-high-volume-operations",
+      "title": "Intelligent Process Automation For High-Volume Operations",
+      "original": "Banner Intelligent Process Automation For High-Volume Operations.mp4",
+      "project": "intelligent-process-automation-for-high-volume-operations"
+    },
+    {
+      "id": "it-architecture-assessment-methodology",
+      "title": "It Architecture Assessment Methodology",
+      "original": "Banner It Architecture Assessment Methodology.mp4",
+      "project": "it-architecture-assessment-methodology"
+    },
+    {
+      "id": "managed-contact-center-performance-and-quality",
+      "title": "Managed Contact Center Performance And Quality",
+      "original": "Banner Managed Contact Center Performance And Quality.mp4",
+      "project": "managed-contact-center-performance-and-quality"
+    },
+    {
+      "id": "managed-enterprise-platform-implementation",
+      "title": "Managed Enterprise Platform Implementation",
+      "original": "Banner Managed Enterprise Platform Implementation.mp4",
+      "project": "managed-enterprise-platform-implementation"
+    },
+    {
+      "id": "managed-kyc-remediation",
+      "title": "Managed Kyc Remediation",
+      "original": "Banner Managed Kyc Remediation.mp4",
+      "project": "managed-kyc-remediation"
+    },
+    {
+      "id": "managed-l2-l3-technical-support-for-business-critical-platforms",
+      "title": "Managed L2 L3 Technical Support For Business-Critical Platforms",
+      "original": "Banner Managed L2 L3 Technical Support For Business-Critical Platforms.mp4",
+      "project": "managed-l2-l3-technical-support-for-business-critical-platforms"
+    },
+    {
+      "id": "managed-qa-and-test-automation",
+      "title": "Managed Qa And Test Automation",
+      "original": "Banner Managed Qa And Test Automation.mp4",
+      "project": "managed-qa-and-test-automation"
+    },
+    {
+      "id": "outcome-driven-ai-pods-for-defined-business-results",
+      "title": "Outcome-Driven Ai Pods For Defined Business Results",
+      "original": "Banner Outcome-Driven Ai Pods For Defined Business Results.mp4",
+      "project": "outcome-driven-ai-pods-for-defined-business-results"
+    },
+    {
+      "id": "payments",
+      "title": "Payments",
+      "original": "Banner Payments.mp4",
+      "project": "payments"
+    },
+    {
+      "id": "privacy-policy",
+      "title": "Privacy Policy",
+      "original": "Banner Privacy Policy.mp4",
+      "project": "privacy-policy"
+    },
+    {
+      "id": "process-redesign-and-transformation-for-core-operations",
+      "title": "Process Redesign And Transformation For Core Operations",
+      "original": "Banner Process Redesign And Transformation For Core Operations.mp4",
+      "project": "process-redesign-and-transformation-for-core-operations"
+    },
+    {
+      "id": "brain-loop",
+      "title": "The Stratis QA AI Methodology (cerebro)",
+      "original": null,
+      "project": "brain-loop",
+      "note": "Hecho a partir de una imagen de referencia; su video no está en la carpeta"
+    }
+  ]
+}

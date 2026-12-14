@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Light Flow Loop</title>
+<!--
+  Haz de líneas curvas azules (referencia: captura del video de 7 s). Todo en un solo canvas WebGL con Three.js.
+  Cuadro de referencia 1920×768 (2.5:1). Coordenadas del mundo: alto del cuadro = 1, ancho = 2.5, y hacia arriba.
+  Las líneas son arcos con centro abajo a la derecha, fuera del cuadro: suben y se aplanan hacia arriba a la derecha.
+  Las que entran por el borde inferior se juntan hacia la izquierda (?gather), así el haz parece nacer de abajo a la izquierda.
+  Loop determinista: todo depende de t = segundos / DUR (window.seek).
+    - Cada línea sube despacio (crece su radio) mientras aparece y se desvanece: deriva de abajo hacia arriba.
+    - Un pulso de luz con estela larga recorre cada línea desde su extremo inferior hasta el superior.
+  Parámetros: ?play · ?t=3.5 · ?dur=14 · ?n=200 (líneas) · ?seed=7
+              ?speed=1.3 (velocidad de la luz) · ?fast=0.3 (fracción de líneas rápidas) · ?fastx=1.9 (cuánto más rápidas)
+              ?rise=0.12 (cuánto sube cada línea) · ?glow=1 · ?flow=1 (brillo del pulso)
+              ?gather=0.55 (qué tanto se juntan hacia la izquierda los nacimientos en el borde inferior; 1 = sin juntar)
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: #04051a; overflow: hidden; }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+</style>
+<script type="importmap">{ "imports": { "three": "./node_modules/three/build/three.module.js" } }</script>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<script type="module">
+import * as THREE from 'three';
+
+const Q = new URLSearchParams(location.search);
+const qn = (k, d) => (Q.has(k) ? Number(Q.get(k)) : d);
+const DUR = qn('dur', 14), TAU = Math.PI * 2;
+const REF = { w: 1920, h: 768 }, W = REF.w / REF.h;     // 2.5 unidades de ancho
+const N = qn('n', 200), SEED = qn('seed', 7);
+const SPEED = qn('speed', 1.3), FAST = qn('fast', 0.3), FASTX = qn('fastx', 1.9);   // velocidad de la luz: general, fracción de líneas rápidas y su factor
+const RISE = qn('rise', 0.12);
+const CEN = { x: qn('cx', 2.9), y: qn('cy', -1.6) };      // centro de referencia de los arcos (abajo a la derecha, fuera del cuadro)
+const BAND = qn('band', 3.2);                            // radio de la franja brillante (arriba a la izquierda)
+const GATHER = qn('gather', 0.55);                       // escala del punto de nacimiento sobre el borde inferior (x' = x · gather)
+
+// ---------- Azar determinista ----------
+function mulberry32(a) {
+  return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+const rnd = mulberry32(SEED);
+const gauss = () => Math.sqrt(-2 * Math.log(1 - rnd())) * Math.cos(TAU * rnd());
+
+// ---------- Renderer y cámara ----------
+const canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: !Q.has('play') });
+renderer.setPixelRatio(Q.has('play') ? Math.min(2, devicePixelRatio) : 1);
+const scene = new THREE.Scene();
+const camera = new THREE.OrthographicCamera(0, W, 1, 0, -1, 1);
+const U = { uT: { value: 0 }, uK: { value: 1 }, uRise: { value: RISE }, uGlow: { value: qn('glow', 1) }, uFlow: { value: qn('flow', 1) },
+  uC: { value: new THREE.Vector2(CEN.x, CEN.y) }, uBand: { value: BAND } };
+
+// ---------- Fondo: degradado azul noche + bruma sobre la franja brillante ----------
+{
+  const geo = new THREE.PlaneGeometry(W + 8, 5); geo.translate(W / 2, 0.5, 0);
+  const mat = new THREE.ShaderMaterial({
+    uniforms: U, depthTest: false, depthWrite: false,
+    vertexShader: `varying vec2 vW; void main() { vW = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `
+      uniform vec2 uC; uniform float uBand; varying vec2 vW;
+      float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+      void main() {
+        float y = clamp(vW.y, 0.0, 1.0);
+        float right = smoothstep(1.2, 2.7, vW.x);
+        vec3 col = mix(vec3(0.014, 0.017, 0.07), vec3(0.035, 0.05, 0.2), smoothstep(0.0, 1.0, y) * (1.0 - 0.45 * right));
+        float dist = length(vW - uC);
+        col += vec3(0.02, 0.045, 0.16) * exp(-pow((dist - uBand) / 0.6, 2.0)) * smoothstep(-0.2, 0.7, vW.y);
+        col += (hash(gl_FragCoord.xy) - 0.5) / 255.0;     // tramado: evita bandas en el degradado
+        gl_FragColor = vec4(col, 1.0);
+      }`,
+  });
+  const bg = new THREE.Mesh(geo, mat); bg.renderOrder = 0; scene.add(bg);
+}
+
+// ---------- Líneas: cintas finas sobre arcos, dibujadas con mezcla aditiva ----------
+// Cada línea es una cinta (2 vértices por muestra) a lo largo del arco; el ancho se calcula en píxeles en el shader,
+// así se ve igual de nítida a cualquier resolución. Todo el movimiento ocurre en el shader: el CPU sólo cambia uT.
+const BOX = { x0: -1.8, x1: W + 1.8, y0: -0.06, y1: 1.06 };   // margen amplio en x para pantallas más anchas que 2.5:1
+const inBox = (x, y) => x >= BOX.x0 && x <= BOX.x1 && y >= BOX.y0 && y <= BOX.y1;
+const lines = [];
+for (let i = 0; i < N; i++) {
+  const rb = rnd() < 0.62 ? BAND + 0.4 * gauss() : 1.7 + 2.5 * rnd();
+  let cx = CEN.x + 0.1 * gauss(), cy = CEN.y + 0.06 * gauss(), r0 = rb;   // centros apenas distintos: líneas casi paralelas que se juntan y separan
+  // nacimiento: si el arco entra por el borde inferior (y=0) en x>0, se acerca esa entrada hacia la izquierda (x·GATHER)
+  // y se rehace el arco para que pase por ahí y conserve su punto más alto T: la forma arriba a la derecha no cambia
+  if (r0 > -cy) {
+    const xb = cx - Math.sqrt(r0 * r0 - cy * cy);
+    if (xb > 0) {
+      const tx = cx, ty = cy + r0, px = xb * GATHER;
+      r0 = ((tx - px) ** 2 + ty ** 2) / (2 * ty); cy = ty - r0;
+    }
+  }
+  const band = Math.exp(-(((rb - BAND) / 0.45) ** 2));
+  const blur = rnd() < 0.16;                                         // algunas desenfocadas (profundidad)
+  const coreW = blur ? 1.8 + 2.6 * rnd() : 0.45 + 0.9 * rnd();       // medio ancho del trazo, px del cuadro de referencia
+  const glowW = blur ? 8 + 10 * rnd() : 2.5 + 4 * rnd();
+  let bright = (0.22 + 0.78 * rnd() ** 1.6) * (0.4 + 0.6 * band) * (blur ? 0.45 : 1);
+  if (!blur && rnd() < 0.07) bright *= 1.9;                          // pocas líneas destacadas
+  const hue = Math.min(1, Math.max(0, 0.85 * band + 0.35 * (rnd() - 0.5)));
+  const amp = 0.003 + 0.008 * rnd(), k = 3 + 5 * rnd(), wph = TAU * rnd();
+  // tramo visible del arco (con el radio mínimo y máximo de su recorrido): de abajo (θ0) hacia arriba (θ1)
+  const rs = [r0 - RISE / 2 - amp, r0 + RISE / 2 + amp];
+  let th0 = null, th1 = null;
+  for (let s = 0; s <= 6000; s++) {
+    const th = Math.PI - (Math.PI * s) / 6000;
+    const ins = rs.some((r) => inBox(cx + r * Math.cos(th), cy + r * Math.sin(th)));
+    if (ins && th0 === null) th0 = th;
+    if (ins) th1 = th; else if (th0 !== null) break;
+  }
+  if (th0 === null || th0 - th1 < 0.02) continue;
+  const life = rnd(), ph = rnd(), hasPulse = rnd() < 0.78, tail = 0.45 + 0.75 * rnd();
+  // velocidad del pulso (unidades/s): la base (vuelta de L + estela + 0.8 por loop) × SPEED; ~30 % de las líneas, × FASTX.
+  // Para que el loop cierre, el pulso da un número entero de vueltas (laps) y el período P se estira para dar esa velocidad;
+  // P >= largo + estela => un solo pulso a la vez por línea.
+  const L = (r0 + RISE / 2 + amp) * (th0 - th1), fast = rnd() < FAST;
+  const dist = ((L + tail + 0.8) * SPEED * (fast ? FASTX : 1));   // recorrido por loop
+  const laps = Math.max(1, Math.floor(dist / (L + tail + 0.3)));
+  lines.push({ r0, cx, cy, coreW, glowW, bright, hue, amp, k, wph, th0, th1, life, ph, tail, fast,
+    laps: hasPulse ? laps : 0, P: Math.max(dist / laps, L + tail + 0.3) });
+}
+{
+  let nv = 0; const segs = lines.map((l) => Math.min(800, Math.max(24, Math.ceil(((l.th0 - l.th1) * l.r0) / 0.006))));   // ~1 muestra cada 4.6 px
+  segs.forEach((s) => (nv += 2 * (s + 1)));
+  const aTh = new Float32Array(nv), aV = new Float32Array(nv), A = new Float32Array(nv * 4), B = new Float32Array(nv * 4), C = new Float32Array(nv * 4), D = new Float32Array(nv * 4), E = new Float32Array(nv * 2);
+  const idx = []; let v = 0;
+  lines.forEach((l, li) => {
+    const s = segs[li], base = v;
+    for (let j = 0; j <= s; j++) {
+      const th = l.th0 + ((l.th1 - l.th0) * j) / s;
+      for (const side of [-1, 1]) {
+        aTh[v] = th; aV[v] = side;
+        A.set([l.r0, l.th0, l.th1, l.life], v * 4);
+        B.set([l.cx, l.cy, l.coreW, l.glowW], v * 4);
+        C.set([l.bright, l.hue, l.ph, l.laps], v * 4);
+        E.set([l.P, 0], v * 2);
+        D.set([l.tail, l.amp, l.k, l.wph], v * 4);
+        v++;
+      }
+      if (j < s) { const a = base + 2 * j; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+    }
+  });
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(nv * 3), 3));   // no se usa: la posición se calcula en el shader
+  for (const [k, arr, n] of [['aTh', aTh, 1], ['aV', aV, 1], ['aA', A, 4], ['aB', B, 4], ['aC', C, 4], ['aD', D, 4], ['aE', E, 2]]) geo.setAttribute(k, new THREE.BufferAttribute(arr, n));
+  geo.setIndex(nv > 65535 ? new THREE.Uint32BufferAttribute(idx, 1) : new THREE.Uint16BufferAttribute(idx, 1));
+  const mat = new THREE.ShaderMaterial({
+    uniforms: U, transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+    vertexShader: `
+      uniform float uT, uK, uRise;
+      attribute float aTh, aV; attribute vec4 aA, aB, aC, aD; attribute vec2 aE;
+      varying float vD, vCore, vGlow, vI, vHue, vPulse;
+      const float REFH = ${REF.h.toFixed(1)}, TAU = 6.2831853;
+      void main() {
+        // ciclo de vida: la línea aparece, sube (crece el radio) y se desvanece; fract => periódico en el loop
+        float p = fract(aA.w + uT);
+        float env = smoothstep(0.0, 0.22, p) * (1.0 - smoothstep(0.78, 1.0, p));
+        float r = aA.x + uRise * (p - 0.5) + aD.y * sin(aD.z * aTh + aD.w + TAU * uT);
+        vec2 n = vec2(cos(aTh), sin(aTh));
+        vec2 c = aB.xy + r * n;
+        // ancho en px del dispositivo (uK = px del dispositivo por px de referencia)
+        vCore = aB.z * uK; vGlow = aB.w * uK;
+        float hw = max(vCore + 2.5 * vGlow, vCore + 2.0);
+        vD = aV * hw;
+        vec2 pos = c + n * vD / (uK * REFH);
+        // pulso de luz: recorre la línea de abajo (θ0) hacia arriba (θ1); aC.w vueltas enteras por loop de período aE.x
+        float s = r * (aA.y - aTh), L = r * (aA.y - aA.z), tail = aD.x;
+        float P = aE.x;
+        float head = fract(aC.z + aC.w * uT) * P;
+        float d = head - s;
+        float pl = d >= 0.0 ? pow(max(0.0, 1.0 - d / tail), 2.4) : exp(-d * d / 0.0003);
+        vPulse = pl * step(0.5, aC.w);
+        // más tenue abajo y hacia la esquina inferior derecha, como en la referencia
+        float vig = mix(0.18, 1.0, smoothstep(0.0, 0.85, c.y)) * (1.0 - 0.6 * smoothstep(1.2, 2.5, c.x) * (1.0 - smoothstep(0.35, 0.95, c.y)));
+        vI = aC.x * env * vig; vHue = aC.y;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 0.0, 1.0);
+      }`,
+    fragmentShader: `
+      uniform float uGlow, uFlow;
+      varying float vD, vCore, vGlow, vI, vHue, vPulse;
+      void main() {
+        float d = abs(vD);
+        float cw = max(vCore, 0.7);
+        float core = (1.0 - smoothstep(cw - 0.6, cw + 0.6, d)) * min(1.0, vCore / 0.7);   // trazos finos: 1 px atenuado, sin aliasing
+        float g = exp(-pow(d / max(vGlow, 1.0), 2.0));
+        vec3 base = mix(vec3(0.15, 0.17, 0.85), vec3(0.16, 0.42, 0.95), vHue);           // índigo -> azul cian en la franja brillante
+        vec3 pc = mix(base, vec3(0.55, 0.82, 1.0), 0.5);                                // color del pulso
+        vec3 col = base * vI * 0.45 * (core + uGlow * 0.35 * g)
+                 + pc * vI * vPulse * uFlow * (1.1 * core + uGlow * 0.7 * g);
+        gl_FragColor = vec4(col, 1.0);
+      }`,
+  });
+  const mesh = new THREE.Mesh(geo, mat); mesh.frustumCulled = false; mesh.renderOrder = 1; scene.add(mesh);
+  window.stats = { lines: lines.length, vertices: nv, pulses: lines.filter((l) => l.laps).length, fast: lines.filter((l) => l.laps && l.fast).length };
+}
+
+// ---------- Tiempo ----------
+function seek(sec) {
+  U.uT.value = (((sec % DUR) + DUR) % DUR) / DUR;
+  renderer.render(scene, camera);
+}
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false);
+  const buf = renderer.getDrawingBufferSize(new THREE.Vector2());
+  U.uK.value = buf.y / REF.h;
+  // el cuadro se escala por altura y se centra; en pantallas más angostas se recortan los lados
+  const a = w / h;
+  camera.left = W / 2 - a / 2; camera.right = W / 2 + a / 2; camera.top = 1; camera.bottom = 0;
+  camera.updateProjectionMatrix();
+}
+
+resize();
+let lastT = qn('t', 0);
+addEventListener('resize', () => { resize(); seek(lastT); });
+window.DUR = DUR;
+window.seek = (s) => { lastT = s; seek(s); };
+window.seek(lastT);
+if (Q.has('play')) {
+  const t0 = performance.now() - lastT * 1000;
+  const loop = (now) => { window.seek(((now - t0) / 1000) % DUR); requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>

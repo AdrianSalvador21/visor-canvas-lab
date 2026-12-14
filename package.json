@@ -1,0 +1,15 @@
+{
+  "name": "stratis-marketing-banners",
+  "version": "1.0.0",
+  "description": "Visor de todos los banners animados (un servidor para todos los proyectos de marketing/)",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "build": "node build.mjs",
+    "preview": "node serve.mjs",
+    "status": "node -e \"const {banners}=require('./banners.json');for(const b of banners)console.log((b.project?'[hecho]     ':'[pendiente] ')+b.title+(b.project?'  ->  '+b.project:''))\""
+  },
+  "dependencies": {
+    "three": "^0.170.0"
+  }
+}

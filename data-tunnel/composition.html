@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Data Tunnel Loop</title>
+<!--
+  Réplica del banner "AI Delivery Teams" (ref/: cuadros del video original de 8 s, 1298×478). Loop de 16 s, avance lento.
+  Túnel de datos azul: la cámara avanza hacia un punto de fuga en (0.5, 0.40) del cuadro, entre estructuras de alambre
+  (cajas con aristas alineadas a los ejes: horizontales y verticales en pantalla, radiales hacia el punto de fuga),
+  líneas largas, estelas rápidas, luces suaves en el piso y destellos desenfocados.
+  Loop determinista: todo avanza en z con un número entero de vueltas por loop (window.seek).
+  Capas: escena (aditiva) → desenfoque radial (nítido cerca del punto de fuga) → resplandor → fondo rgb(6,9,34) con DIM.
+  Parámetros: ?play · ?t=2 · ?dur=16 · ?seed=5 · ?dim=0.75 (intensidad del contenido) · ?x3 (vista aclarada como
+              ref/*-x3.png) · ?blur=1 · ?bloom=1 · ?density=1 · ?speed=1 (vueltas de la estructura por loop, entero)
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: #060922; overflow: hidden; }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+</style>
+<script type="importmap">{ "imports": { "three": "./node_modules/three/build/three.module.js" } }</script>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<script type="module">
+import * as THREE from 'three';
+
+const Q = new URLSearchParams(location.search);
+const qn = (k, d) => (Q.has(k) ? Number(Q.get(k)) : d);
+const DUR = qn('dur', 16), TAU = Math.PI * 2;      // 16 s: avance lento (como el original) con vueltas enteras por loop
+const REF = { w: 1298, h: 478 };
+const VP = { x: 0.5, y: 0.4 };                            // punto de fuga medido en la referencia (fracción del cuadro, y desde arriba)
+const SEED = qn('seed', 5), DENSITY = qn('density', 1), SPEED = Math.max(1, Math.round(qn('speed', 1)));
+const ZLEN = 150;                                         // profundidad del túnel: lo que sale por delante vuelve a entrar al fondo
+const ZF = ZLEN / 220;                                    // las cantidades se escalan con la profundidad (misma densidad visible)
+const BG = [6 / 255, 9 / 255, 34 / 255];
+
+// ---------- Azar determinista ----------
+function mulberry32(a) {
+  return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+const rnd = mulberry32(SEED);
+const gauss = () => Math.sqrt(-2 * Math.log(1 - rnd())) * Math.cos(TAU * rnd());
+const range = (a, b) => a + (b - a) * rnd();
+// posición transversal fuera del pasillo central: el centro queda libre alrededor del punto de fuga; sesgada hacia abajo, como en la referencia
+function aside(minR = 3) {
+  for (;;) { const x = gauss() * 30, y = gauss() * 13 - 2.5; if (Math.abs(x) > minR || Math.abs(y) > minR * 0.6) return [x, y]; }
+}
+
+// ---------- Renderer, escena y cámara ----------
+const canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: !Q.has('play') });
+renderer.setPixelRatio(Q.has('play') ? Math.min(2, devicePixelRatio) : 1);
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(52, REF.w / REF.h, 0.1, 1000);
+const U = { uT: { value: 0 }, uLen: { value: ZLEN } };
+
+// Movimiento común (vertex shader): cada objeto tiene una z de referencia que avanza hacia la cámara con "laps"
+// vueltas enteras por loop; los vértices cuelgan de ella (z local <= 0). Se desvanece al fondo y al pasar la cámara.
+const MOVE = `
+  uniform float uT, uLen;
+  attribute float aZ0, aLaps, aB;
+  float zRef() { return -uLen + mod(aZ0 + aLaps * uT * uLen, uLen); }
+  float fade(float zc, float z) {
+    return smoothstep(135.0, 62.0, -z)                // aparece a media distancia: el fondo del pasillo queda oscuro
+         * smoothstep(0.0, 14.0, -zc)                 // el objeto completo se apaga antes de cruzar la cámara
+         * smoothstep(0.3, 3.0, -z);
+  }`;
+
+// ---------- Líneas: estructura (cajas de alambre, líneas largas) y estelas ----------
+function lineLayer(build, { head = false, color = [0.3, 0.62, 1.0], tip = [0.75, 0.92, 1.0] } = {}) {
+  const P = [], Z0 = [], LA = [], B = [], H = [];
+  const seg = (a, b, z0, laps, br, h0 = 1, h1 = 1) => { P.push(...a, ...b); Z0.push(z0, z0); LA.push(laps, laps); B.push(br, br); H.push(h0, h1); };
+  build(seg);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+  for (const [k, a] of [['aZ0', Z0], ['aLaps', LA], ['aB', B], ['aH', H]]) geo.setAttribute(k, new THREE.Float32BufferAttribute(a, 1));
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { ...U, uCol: { value: new THREE.Vector3(...color) }, uTip: { value: new THREE.Vector3(...tip) } },
+    transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending,
+    vertexShader: MOVE + `
+      attribute float aH; varying float vA, vH;
+      void main() {
+        float zc = zRef(); vec3 p = position; p.z += zc;
+        vA = aB * fade(zc, p.z); vH = aH;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+      }`,
+    fragmentShader: `
+      uniform vec3 uCol, uTip; varying float vA, vH;
+      void main() { vec3 c = mix(uCol, uTip, ${head ? 'vH * vH' : '0.0'}) * vA * (${head ? 'vH' : '1.0'}); gl_FragColor = vec4(c, 1.0); }`,
+  });
+  const m = new THREE.LineSegments(geo, mat); m.frustumCulled = false; scene.add(m);
+  return P.length / 6;
+}
+
+const stats = {};
+// cajas de alambre (edificios/bloques de datos): aristas alineadas a los ejes, algunas incompletas, algunas con rejilla en una cara
+stats.boxes = Math.round(170 * DENSITY * ZF);
+stats.structSegs = lineLayer((seg) => {
+  for (let i = 0; i < stats.boxes; i++) {
+    const [x, y] = aside(6), w = range(0.8, 5), h = range(0.5, 3.5), d = range(3, 18), z0 = rnd() * ZLEN, br = range(0.08, 0.3);
+    const x0 = x - w / 2, x1 = x + w / 2, y0 = y - h / 2, y1 = y + h / 2, zA = 0, zB = -d;
+    const E = [
+      [[x0, y0, zA], [x1, y0, zA]], [[x0, y1, zA], [x1, y1, zA]], [[x0, y0, zA], [x0, y1, zA]], [[x1, y0, zA], [x1, y1, zA]],
+      [[x0, y0, zB], [x1, y0, zB]], [[x0, y1, zB], [x1, y1, zB]], [[x0, y0, zB], [x0, y1, zB]], [[x1, y0, zB], [x1, y1, zB]],
+      [[x0, y0, zA], [x0, y0, zB]], [[x1, y0, zA], [x1, y0, zB]], [[x0, y1, zA], [x0, y1, zB]], [[x1, y1, zA], [x1, y1, zB]],
+    ];
+    for (const [a, b] of E) if (rnd() < 0.72) seg(a, b, z0, SPEED, br * range(0.6, 1.2));
+    if (rnd() < 0.3) {                                      // rejilla en la cara frontal (panel de datos)
+      const n = 2 + Math.floor(rnd() * 4);
+      for (let k = 1; k < n; k++) { const yy = y0 + (h * k) / n; seg([x0, yy, zA], [x1, yy, zA], z0, SPEED, br * 0.6); }
+      for (let k = 1; k < n + 1; k++) { const xx = x0 + (w * k) / (n + 1); seg([xx, y0, zA], [xx, y1, zA], z0, SPEED, br * 0.5); }
+    }
+  }
+  // líneas largas horizontales y verticales que cruzan el cuadro
+  for (let i = 0; i < Math.round(260 * DENSITY * ZF); i++) {
+    const z0 = rnd() * ZLEN, br = range(0.08, 0.32);
+    if (rnd() < 0.68) { const y = gauss() * 12 - 3, xa = range(-80, 20), xb = xa + range(8, 70); seg([xa, y, 0], [xb, y, 0], z0, SPEED, br); }
+    else { const x = gauss() * 26, ya = range(-30, 6), yb = ya + range(4, 26); seg([x, ya, 0], [x, yb, 0], z0, SPEED, br); }
+  }
+  // rieles a lo largo del túnel (radiales en pantalla)
+  for (let i = 0; i < Math.round(60 * DENSITY * ZF); i++) { const [x, y] = aside(2.5); seg([x, y, 0], [x, y, -range(20, 70)], rnd() * ZLEN, SPEED, range(0.08, 0.25)); }
+}, { color: [0.2, 0.6, 0.88] });
+
+// estelas: cabeza clara al frente y cola que se apaga; 1-2 vueltas por loop (más rápidas que la estructura)
+stats.streaks = lineLayer((seg) => {
+  for (let i = 0; i < Math.round(650 * DENSITY * ZF); i++) {
+    const [x, y] = aside(1), len = range(2, 16), z0 = rnd() * ZLEN;
+    seg([x, y, 0], [x, y, -len], z0, SPEED * (1 + Math.floor(rnd() * 2)), range(0.25, 0.85), 1, 0);
+  }
+}, { head: true, color: [0.18, 0.66, 0.95], tip: [0.62, 0.9, 1.0] });
+
+// ---------- Luces suaves: franjas en el piso y paneles en las paredes ----------
+{
+  const P = [], UV = [], Z0 = [], LA = [], B = [], idx = [];
+  const quad = (a, b, c, d, z0, br) => {
+    const n = P.length / 3; P.push(...a, ...b, ...c, ...d); UV.push(0, 0, 1, 0, 1, 1, 0, 1);
+    for (let k = 0; k < 4; k++) { Z0.push(z0); LA.push(SPEED); B.push(br); }
+    idx.push(n, n + 1, n + 2, n, n + 2, n + 3);
+  };
+  for (let i = 0; i < Math.round(38 * DENSITY * ZF); i++) {        // franjas en el piso (se ven como columnas de luz bajo el punto de fuga)
+    const x = gauss() * 2.5, w = range(0.5, 1.6), y = -range(2.5, 4.5), d = range(6, 16), z0 = rnd() * ZLEN;
+    quad([x - w / 2, y, 0], [x + w / 2, y, 0], [x + w / 2, y, -d], [x - w / 2, y, -d], z0, range(0.2, 0.5));
+  }
+  for (let i = 0; i < Math.round(30 * DENSITY * ZF); i++) {        // paneles verticales a los lados
+    const [x, y] = aside(4), w = range(1, 5), h = range(0.6, 3), z0 = rnd() * ZLEN;
+    quad([x - w / 2, y - h / 2, 0], [x + w / 2, y - h / 2, 0], [x + w / 2, y + h / 2, 0], [x - w / 2, y + h / 2, 0], z0, range(0.15, 0.45));
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); geo.setAttribute('uv', new THREE.Float32BufferAttribute(UV, 2));
+  for (const [k, a] of [['aZ0', Z0], ['aLaps', LA], ['aB', B]]) geo.setAttribute(k, new THREE.Float32BufferAttribute(a, 1));
+  geo.setIndex(idx);
+  const mat = new THREE.ShaderMaterial({
+    uniforms: U, transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+    vertexShader: MOVE + `
+      varying float vA; varying vec2 vUv;
+      void main() { float zc = zRef(); vec3 p = position; p.z += zc; vA = aB * fade(zc, p.z); vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0); }`,
+    fragmentShader: `
+      varying float vA; varying vec2 vUv;
+      void main() {
+        vec2 q = abs(vUv - 0.5) * 2.0;
+        float e = (1.0 - smoothstep(0.2, 1.0, q.x)) * (1.0 - smoothstep(0.3, 1.0, q.y));   // bordes suaves
+        gl_FragColor = vec4(vec3(0.2, 0.55, 1.0) * vA * e, 1.0);
+      }`,
+  });
+  const m = new THREE.Mesh(geo, mat); m.frustumCulled = false; scene.add(m);
+}
+
+// ---------- Destellos: puntos desenfocados (bokeh) y polvo fino ----------
+{
+  const P = [], Z0 = [], LA = [], B = [], SZ = [];
+  for (let i = 0; i < Math.round(260 * DENSITY * ZF); i++) {
+    const [x, y] = aside(0.8), big = rnd() < 0.18;
+    P.push(x, y, 0); Z0.push(rnd() * ZLEN); LA.push(SPEED * (1 + Math.floor(rnd() * 2))); B.push(big ? range(0.06, 0.16) : range(0.3, 0.9)); SZ.push(big ? range(0.12, 0.3) : range(0.03, 0.08));
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+  for (const [k, a] of [['aZ0', Z0], ['aLaps', LA], ['aB', B], ['aS', SZ]]) geo.setAttribute(k, new THREE.Float32BufferAttribute(a, 1));
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { ...U, uPx: { value: 1 } }, transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending,
+    vertexShader: MOVE + `
+      uniform float uPx; attribute float aS; varying float vA;
+      void main() {
+        float zc = zRef(); vec3 p = position; p.z += zc; vA = aB * fade(zc, p.z);
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        gl_PointSize = clamp(aS * uPx / -mv.z, 1.5, 36.0);    // tamaño en perspectiva (uPx = px por unidad a distancia 1)
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: `
+      varying float vA;
+      void main() { float r = length(gl_PointCoord - 0.5) * 2.0; float e = 1.0 - smoothstep(0.35, 1.0, r); gl_FragColor = vec4(vec3(0.3, 0.62, 1.0) * vA * e, 1.0); }`,
+  });
+  const m = new THREE.Points(geo, mat); m.frustumCulled = false; scene.add(m);
+  var pointsU = mat.uniforms;
+}
+
+// ---------- Posproceso: desenfoque radial (profundidad de campo) + resplandor + fondo ----------
+const rtOpts = { type: THREE.HalfFloatType, depthBuffer: false };
+const rtScene = new THREE.WebGLRenderTarget(1, 1, rtOpts), rtA = new THREE.WebGLRenderTarget(1, 1, rtOpts), rtB = new THREE.WebGLRenderTarget(1, 1, rtOpts);
+const rtS1 = new THREE.WebGLRenderTarget(1, 1, rtOpts), rtS2 = new THREE.WebGLRenderTarget(1, 1, rtOpts);
+const quadScene = new THREE.Scene(), quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const quadMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2)); quadScene.add(quadMesh);
+const VS = `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
+const blurMat = new THREE.ShaderMaterial({
+  uniforms: { tSrc: { value: null }, uDir: { value: new THREE.Vector2() }, uMax: { value: 0 }, uMin: { value: 0 }, uRadial: { value: 1 }, uAsp: { value: 2.7 }, uVP: { value: new THREE.Vector2(VP.x, 1 - VP.y) } },
+  vertexShader: VS,
+  fragmentShader: `
+    uniform sampler2D tSrc; uniform vec2 uDir, uVP; uniform float uMax, uMin, uRadial, uAsp; varying vec2 vUv;
+    void main() {
+      float dist = length((vUv - uVP) * vec2(uAsp, 1.0));
+      float r = mix(uMin, uMax, uRadial > 0.5 ? smoothstep(0.25, 1.1, dist) : 1.0);   // nítido cerca del punto de fuga
+      vec3 acc = vec3(0.0); float wsum = 0.0;
+      for (int i = -6; i <= 6; i++) { float fi = float(i), w = exp(-fi * fi / 18.0); acc += texture2D(tSrc, vUv + uDir * fi * r / 6.0).rgb * w; wsum += w; }
+      gl_FragColor = vec4(acc / wsum, 1.0);
+    }`,
+});
+const compMat = new THREE.ShaderMaterial({
+  uniforms: { tSharp: { value: null }, tGlow: { value: null }, uDim: { value: qn('dim', 0.75) }, uBloom: { value: qn('bloom', 1) },
+    uBG: { value: new THREE.Vector3(...BG) }, uX3: { value: Q.has('x3') ? 1 : 0 } },
+  vertexShader: VS,
+  fragmentShader: `
+    uniform sampler2D tSharp, tGlow; uniform float uDim, uBloom, uX3; uniform vec3 uBG; varying vec2 vUv;
+    float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+    void main() {
+      vec3 c = texture2D(tSharp, vUv).rgb + uBloom * 0.4 * texture2D(tGlow, vUv).rgb;
+      float mx = max(max(c.r, c.g), c.b); c *= (1.0 - exp(-mx * 1.2)) / max(mx, 1e-4);   // compresión de picos conservando el tono
+      vec3 col = uBG + c * uDim;
+      if (uX3 > 0.5) col = clamp(vec3(col.r * 3.0, col.g * 3.0, (col.b - 30.0 / 255.0) * 2.5 + 30.0 / 255.0), 0.0, 1.0);   // = ref/*-x3.png
+      col += (hash(gl_FragCoord.xy) - 0.5) / 255.0;
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+});
+const pass = (mat, target) => { quadMesh.material = mat; renderer.setRenderTarget(target); renderer.render(quadScene, quadCam); };
+const BLUR = qn('blur', 1);
+let K = 1;
+
+// ---------- Tiempo ----------
+function seek(sec) {
+  U.uT.value = (((sec % DUR) + DUR) % DUR) / DUR;
+  renderer.setRenderTarget(rtScene); renderer.setClearColor(0x000000, 1); renderer.clear(); renderer.render(scene, camera);
+  const bu = blurMat.uniforms, W = rtScene.width, H = rtScene.height;
+  bu.uRadial.value = 1; bu.uMin.value = 0; bu.uMax.value = 4 * K * BLUR;
+  bu.tSrc.value = rtScene.texture; bu.uDir.value.set(1 / W, 0); pass(blurMat, rtA);
+  bu.tSrc.value = rtA.texture; bu.uDir.value.set(0, 1 / H); pass(blurMat, rtB);
+  bu.uRadial.value = 0; bu.uMin.value = bu.uMax.value = 8 * K / 4;
+  bu.tSrc.value = rtB.texture; bu.uDir.value.set(1 / rtS1.width, 0); pass(blurMat, rtS1);
+  bu.tSrc.value = rtS1.texture; bu.uDir.value.set(0, 1 / rtS1.height); pass(blurMat, rtS2);
+  compMat.uniforms.tSharp.value = rtB.texture; compMat.uniforms.tGlow.value = rtS2.texture;
+  pass(compMat, null);
+}
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false);
+  const buf = renderer.getDrawingBufferSize(new THREE.Vector2());
+  K = buf.y / REF.h;
+  for (const rt of [rtScene, rtA, rtB]) rt.setSize(buf.x, buf.y);
+  for (const rt of [rtS1, rtS2]) rt.setSize(Math.max(1, buf.x >> 2), Math.max(1, buf.y >> 2));
+  // fov vertical fijo (el cuadro se escala por altura); el punto de fuga se sube a y = 0.40 desplazando la vista
+  camera.aspect = w / h;
+  camera.setViewOffset(w, h, 0, (0.5 - VP.y) * h, w, h);
+  camera.updateProjectionMatrix();
+  pointsU.uPx.value = buf.y / (2 * Math.tan((camera.fov * Math.PI) / 360));
+  blurMat.uniforms.uAsp.value = w / h;
+}
+
+resize();
+let lastT = qn('t', 0);
+addEventListener('resize', () => { resize(); seek(lastT); });
+window.DUR = DUR;
+window.seek = (s) => { lastT = s; seek(s); };
+window.stats = stats;
+window.seek(lastT);
+if (Q.has('play')) {
+  const t0 = performance.now() - lastT * 1000;
+  const loop = (now) => { window.seek(((now - t0) / 1000) % DUR); requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,20 @@
+{
+  "name": "stratis-ai-enabled-squads",
+  "version": "1.0.0",
+  "description": "Loop de 8 s: plano de puntos de luz rojos y azules con profundidad de campo (bokeh hexagonal) que deriva lento a la izquierda. Three.js en canvas (en vivo) + render determinista con Chrome headless y ffmpeg",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "preview": "node serve.mjs",
+    "stills": "node render.mjs --stills 0,1,2,3,4,5,6,7,8",
+    "loopcheck": "node render.mjs --loopcheck",
+    "render": "node render.mjs",
+    "render:60": "node render.mjs --fps 60",
+    "finalize": "node finalize.mjs",
+    "build": "node render.mjs && node render.mjs --loopcheck && node finalize.mjs"
+  },
+  "dependencies": {
+    "puppeteer-core": "^23.11.1",
+    "three": "^0.170.0"
+  }
+}

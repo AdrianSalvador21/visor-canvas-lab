@@ -1,0 +1,584 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>App Stratis</title>
+<!--
+  Réplica del banner "Estratis An Ai Platform For Talent, Performance, And Compliance" (ref/: cuadros del video original
+  de 8 s, 1118×460). No es un fondo abstracto: muestra un celular con la app Stratis sobre azul muy oscuro, con manchas
+  lavanda (metabolas) y círculos rojos, todo desenfocado y oscurecido. Son tres tomas con corte seco:
+    A (0–1.70 s): celular de frente, quieto, con la pantalla de inicio de sesión; a los lados, manchas que se deforman
+                  (círculos que se separan y se juntan como metabolas).
+    B (1.70–5.23 s): toma inclinada de la pantalla "Hello Oscar"; el celular gira de 17.5° a 7.4° y sube, un círculo
+                  baja a 39 px/s, otro a la derecha baja más rápido y crece, y desde abajo a la izquierda entra una mancha
+                  tapada por la espalda de un segundo celular.
+    C (5.23–8 s): espalda de un celular (cámaras) a la izquierda y la pantalla con tarjetas a la derecha; a los 6.27 s la
+                  pantalla pasa a "Do you require a new service…" con la transición de iOS (la página nueva entra desde la
+                  derecha y la vieja se corre más despacio); un reflejo recorre la espalda (las lentes pasan de claras a oscuras
+                  y aparece el texto "Time"); dos círculos rojos suben acelerando.
+  El original repite cuadros: en A y B uno de cada 6 (25 distintos por segundo); en C ~2 de cada 7. La réplica también.
+
+  Cómo está hecho: un shader de pantalla completa, en px del cuadro de referencia, pinta la escena nítida en un render
+  target del tamaño de la referencia: fondo medido, metabolas (unión suave de círculos, ajustadas a la máscara del original
+  cada 6 cuadros), cuerpos de los celulares (rectángulos redondeados con bisel) y las pantallas, que son texturas de canvas
+  2D dibujadas una sola vez (texto y rectángulos) y colocadas con una transformación afín medida por cuadro. Después, un
+  desenfoque gaussiano separable (σ = 5.5 px medido en los bordes del original) y el pase final que escala y centra.
+  Los colores son los medidos en el video (ya oscurecidos), sin gestión de color.
+
+  Parámetros: ?play · ?t=2 · ?blur=5.5 (σ del desenfoque en px de referencia; 0 = nítido) · ?step=1 (0 = movimiento
+              continuo, sin repetir cuadros) · ?dim=1 (brillo general) · ?blobs=1 (0 = sin manchas ni círculos)
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: rgb(8, 10, 37); overflow: hidden; }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+</style>
+<script type="importmap">{ "imports": { "three": "./node_modules/three/build/three.module.js" } }</script>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<script type="module">
+import * as THREE from 'three';
+THREE.ColorManagement.enabled = false;                    // los colores medidos se usan tal cual
+
+const Q = new URLSearchParams(location.search);
+const qn = (k, d) => (Q.has(k) ? Number(Q.get(k)) : d);
+const DUR = 8, FPS = 30, NF = DUR * FPS;
+const REF = { w: 1118, h: 460 };
+const STEP = qn('step', 1) !== 0, BLUR = qn('blur', 5.5), DIM = qn('dim', 1), BLOBS = qn('blobs', 1);
+const CUT_B = 51, CUT_C = 157;                            // primeros cuadros de las tomas B y C
+
+// ---------- Cuadros repetidos del original (el cuadro f es igual al f − 1) ----------
+const DUPS = new Set([6, 12, 18, 24, 30, 36, 43, 49, 55, 61, 67, 73, 79, 85, 91, 97, 103, 109, 115, 121, 127, 133, 139, 145, 151,
+  159, 163, 167, 171, 172, 175, 179, 183, 187, 188, 191, 195, 199, 203, 204, 207, 211, 215, 219, 220, 223, 227, 231, 235, 236, 239]);
+function frameOf(sec) {                                    // tiempo -> cuadro (fraccionario si ?step=0) del original
+  const T = (((sec % DUR) + DUR) % DUR) * FPS;
+  if (!STEP) return T;
+  let f = Math.floor(T + 1e-4) % NF;
+  while (DUPS.has(f)) f--;
+  return f;
+}
+
+// ---------- Utilidades ----------
+const lerp = (a, b, x) => a + (b - a) * x;
+const clamp01 = (x) => Math.max(0, Math.min(1, x));
+const easeOutQuad = (x) => 1 - (1 - clamp01(x)) ** 2;
+// tabla de claves [f, valor | [valores]] interpolada linealmente
+function track(keys, f) {
+  if (f <= keys[0][0]) return keys[0][1];
+  for (let i = 1; i < keys.length; i++) {
+    if (f <= keys[i][0]) {
+      const [f0, a] = keys[i - 1], [f1, b] = keys[i], x = (f - f0) / (f1 - f0);
+      const mix = (p, q) => (Array.isArray(p) ? p.map((v, k) => mix(v, q[k])) : lerp(p, q, x));   // también anidados
+      return mix(a, b);
+    }
+  }
+  return keys[keys.length - 1][1];
+}
+
+// =====================================================================================
+// Mediciones
+// =====================================================================================
+// Toma A: metabolas ajustadas a la máscara del original (x, y, r en px), cada 6 cuadros (out/fitA.json)
+const FIT_A = {"L":[[0,[[260,289,140],[106,400,116],[405,467,40]]],[6,[[258,283,140],[108,412,113],[406,462,40]]],[12,[[256,277,141],[106,425,109],[407,458,42]]],[18,[[256,269,139],[107,443,108],[406,457,44]]],[24,[[253,264,140],[105,459,104],[410,457,50]]],[30,[[252,256,139],[110,468,97],[416,457,58]]],[36,[[250,249,139],[106,491,95],[414,450,55]]],[42,[[249,240,138],[104,500,75],[415,445,57]]],[48,[[247,232,137],[99,522,74],[416,441,58]]],[50,[[247,231,137],[102,519,68],[417,440,59]]]],"R":[[0,[[857,226,72],[992,325,105],[1025,445,104]]],[6,[[856,229,70],[994,316,112],[1030,453,104]]],[12,[[858,236,71],[1002,296,107],[1023,426,99]]],[18,[[857,241,70],[1010,283,109],[1020,419,96]]],[24,[[860,250,70],[1020,268,109],[1019,416,94]]],[30,[[861,257,70],[1034,259,113],[1017,412,92]]],[36,[[861,265,70],[1048,248,117],[1016,404,92]]],[42,[[865,274,70],[1060,218,107],[1014,394,93]]],[48,[[865,282,69],[1065,195,99],[1012,383,94]]],[50,[[866,284,69],[1066,192,98],[1012,383,94]]]]};
+const K_BLOB = 60;                                         // suavidad de la unión de las metabolas (px)
+
+// Celular A (de frente, quieto): pantalla x 451–721, arriba y = 10; bisel 18 px
+const PH_A = { o: [451, 10], u: [1, 0], v: [0, 1], disp: [0, 0, 270, 600], rad: 36, bz: [4, 14], rim: [[38, 42, 72], [30, 33, 62]] };
+
+// Celular B: afín medida (esquina superior izquierda del contenido claro, eje u del borde superior, eje v del lateral)
+const V_B = [-0.316, 0.949];
+function phoneB(f) {
+  const x = (f - CUT_B) / (156 - CUT_B);
+  const a = lerp(17.5, 7.4, x) * Math.PI / 180, s = lerp(1.028, 0.994, x);
+  return { o: [lerp(490, 517, x), lerp(261, 178, x)], u: [Math.cos(a) * s, Math.sin(a) * s], v: V_B, disp: [0, -100, 535, 1100], rad: 52, bz: [8, 17], rim: [[18, 20, 48], [13, 15, 42]] };
+}
+// círculo de la derecha en la toma B: centro y media cuerda medidos en la columna x = 1100
+const RIGHT_B = [[51, [92.5, 90.5]], [65, [134.5, 91.5]], [79, [174, 94]], [93, [217, 98.5]], [107, [258, 102]], [121, [292, 103]], [135, [326, 105]], [149, [358, 106]], [156, [374, 106]]];
+// espalda del celular B (abajo a la izquierda): esquina, giro
+// Ajuste de la toma B (out/fitB.mjs) contra la máscara del original: círculo chico + dos círculos de la mancha de abajo
+// (unión suave) y la espalda que la tapa (esquina x, y y giro en grados; caja de 420 × 900 px, radio 70).
+// Antes del cuadro 92 la mancha casi no se ve: claves extrapoladas.
+const FIT_B = [
+  [51, [[130, 560, 40], [285, 530, 20]], [170, 456, -10]],
+  [80, [[140, 500, 50], [265, 462, 35]], [163, 442, -13.5]],
+  [92, [[146, 483, 62], [253, 439, 49]], [159, 436, -15.5]],
+  [108, [[146, 464, 71], [243, 409, 57]], [154.5, 428.4, -18.4]],
+  [124, [[144, 458, 88], [232, 389, 77]], [149.8, 420.2, -21.2]],
+  [140, [[151, 441, 102], [216, 362, 89]], [143.7, 414.7, -25.3]],
+  [156, [[144, 442, 101], [196, 356, 122]], [138.7, 410.2, -31.2]],
+].map(([f, b, o]) => [f, [b, o]]);
+const SMALL_B = [[92, [333, 129, 67]], [108, [331, 148, 66]], [124, [326, 171, 68]], [140, [323, 194, 71]], [156, [315, 218, 74]]];
+function backB(f) {
+  const o = track(FIT_B, f)[1], a = o[2] * Math.PI / 180;
+  return { o: [o[0], o[1]], u: [Math.cos(a), Math.sin(a)], v: [-Math.sin(a), Math.cos(a)] };
+}
+// Celular C (pantalla con tarjetas) y espalda: deriva con salida suave (medida en el borde de la pantalla y el flash)
+function phoneC(f) {
+  const q = easeOutQuad((f - CUT_C) / (2.4 * FPS)), s = lerp(1, 1.02, q);
+  return { o: [lerp(531, 507, q), lerp(-123, -115, q)], u: [s, 0], v: [0, s], disp: [0, -200, 536, 1100], rad: 50, bz: [12, 28], rim: [[52, 58, 94], [32, 36, 64]] };
+}
+function backC(f) {
+  const q = easeOutQuad((f - CUT_C) / (2.0 * FPS));
+  return { o: [lerp(120, 116, q), lerp(138, 118, q)], u: [1, 0], v: [0, 1] };
+}
+// reflejo que recorre la espalda C (x del cuadro en y = 440, por cuadro): borde trasero (lentes oscuras a su izquierda),
+// borde delantero (zona oscura a su derecha, al principio) y centro del texto "Time"
+const TRAIL = [[157, 40], [177, 100], [185, 165], [192, 185], [200, 205], [239, 285]];
+const LEAD = [[157, 380], [165, 435], [183, 530]];
+const TIME_X = [[180, 230], [185, 280], [200, 345], [239, 385]];
+// transición de la pantalla C (push de iOS): avance medido de la página nueva
+const SLIDE_NEW = [[188, 536], [189, 500], [190, 325], [192, 225], [193, 115], [194, 55], [196, 45], [197, 25], [199, 10], [203, 0]];   // borde izquierdo de la página nueva
+const SLIDE_OLD = [[188, 0], [189, 14], [190, 68], [192, 100], [193, 154], [194, 214], [196, 228], [199, 250], [203, 270]];          // corrimiento de la página vieja
+
+// =====================================================================================
+// Texturas de las pantallas (canvas 2D, dibujadas una vez)
+// =====================================================================================
+const TS = 2;                                              // px de textura por px local
+const rgb = (c) => `rgb(${c[0]}, ${c[1]}, ${c[2]})`;
+const C = {
+  bg: [8, 10, 37], navy: [10, 11, 41], light: [78, 83, 130], orange: [78, 45, 59], white: [84, 88, 136],
+  gray: [46, 50, 92], dark: [16, 18, 52], card: [80, 84, 131], red: [86, 24, 52], blue: [34, 50, 128], salmon: [86, 56, 80],
+};
+function makeCanvas(w, h, x0, y0, draw) {
+  const cv = document.createElement('canvas');
+  cv.width = Math.round(w * TS); cv.height = Math.round(h * TS);
+  const ctx = cv.getContext('2d');
+  ctx.setTransform(TS, 0, 0, TS, -x0 * TS, -y0 * TS);
+  draw(ctx);
+  const t = new THREE.CanvasTexture(cv);
+  t.flipY = false; t.generateMipmaps = false; t.minFilter = t.magFilter = THREE.LinearFilter; t.colorSpace = THREE.NoColorSpace;
+  return { tex: t, rect: new THREE.Vector4(x0, y0, w, h) };
+}
+const rr = (ctx, x, y, w, h, r, col) => { ctx.fillStyle = rgb(col); ctx.beginPath(); ctx.roundRect(x, y, w, h, r); ctx.fill(); };
+const circle = (ctx, x, y, r, col) => { ctx.fillStyle = rgb(col); ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill(); };
+const text = (ctx, s, x, y, font, col, align = 'left') => { ctx.font = font; ctx.fillStyle = rgb(col); ctx.textAlign = align; ctx.textBaseline = 'alphabetic'; ctx.fillText(s, x, y); };
+const FONT = '"Segoe UI", "Helvetica Neue", Arial, sans-serif';
+function statusBar(ctx, xL, xR, y, col, size = 13) {
+  text(ctx, '9:41', xL, y, `700 ${size}px ${FONT}`, col);
+  for (let i = 0; i < 4; i++) rr(ctx, xR - 62 + i * 4, y - 3 - i * 2.2, 3, 3 + i * 2.2, 0.8, col);        // señal
+  ctx.strokeStyle = rgb(col); ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(xR - 34, y + 1, 8, -2.4, -0.74); ctx.stroke();   // wifi
+  rr(ctx, xR - 22, y - 9, 22, 10, 3, col);                                                              // batería
+}
+
+// Pantalla de inicio de sesión (toma A): 270 × 600 px locales
+const LOGIN = makeCanvas(270, 600, 0, 0, (ctx) => {
+  rr(ctx, 0, 0, 270, 600, 0, C.navy);
+  ctx.fillStyle = rgb(C.light); ctx.beginPath();
+  ctx.moveTo(0, 204); ctx.bezierCurveTo(80, 226, 150, 218, 205, 180); ctx.bezierCurveTo(232, 162, 252, 150, 270, 142);
+  ctx.lineTo(270, 600); ctx.lineTo(0, 600); ctx.closePath(); ctx.fill();
+  statusBar(ctx, 26, 250, 24, [72, 76, 120]);
+  text(ctx, 'Stratis', 139, 95, `800 41px ${FONT}`, C.white, 'center');
+  // ilustración: tablero, tarjeta flotante y dos figuras
+  rr(ctx, 108, 110, 68, 116, 7, [72, 78, 127]);
+  rr(ctx, 121, 151, 42, 14, 3, [96, 86, 66]);
+  for (let i = 0; i < 4; i++) rr(ctx, 118, 178 + i * 10, 46, 3, 1.5, [58, 64, 112]);
+  rr(ctx, 54, 140, 56, 26, 4, [72, 79, 128]);
+  rr(ctx, 62, 148, 26, 4, 2, [44, 54, 112]);
+  ctx.fillStyle = rgb([38, 52, 122]);
+  ctx.beginPath(); ctx.ellipse(97, 156, 9, 9, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(84, 170); ctx.lineTo(112, 168); ctx.lineTo(108, 236); ctx.lineTo(90, 238); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = rgb([34, 46, 108]);
+  ctx.beginPath(); ctx.ellipse(220, 160, 10, 10, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(196, 176); ctx.lineTo(244, 172); ctx.lineTo(240, 232); ctx.lineTo(206, 236); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = rgb([30, 40, 98]); ctx.beginPath(); ctx.moveTo(178, 186); ctx.lineTo(192, 182); ctx.lineTo(190, 240); ctx.lineTo(180, 240); ctx.closePath(); ctx.fill();
+  // formulario
+  text(ctx, 'Sign in to your account', 139, 282, `600 12px ${FONT}`, C.gray, 'center');
+  text(ctx, 'Username', 36, 314, `600 11px ${FONT}`, C.gray);
+  rr(ctx, 36, 341, 196, 1.5, 0, [62, 66, 108]);
+  text(ctx, 'Password', 36, 377, `600 11px ${FONT}`, C.gray);
+  rr(ctx, 36, 404, 196, 1.5, 0, [62, 66, 108]);
+  circle(ctx, 226, 402, 5, [58, 62, 104]);
+  text(ctx, 'Forgot password?', 236, 450, `600 11px ${FONT}`, [44, 60, 128], 'right');
+  rr(ctx, 30, 480, 210, 38, 8, [40, 52, 120]);
+  text(ctx, 'Sign in', 135, 504, `700 13px ${FONT}`, C.light, 'center');
+});
+
+// Pantalla principal (tomas B y C): ancho 536, encabezado oscuro de −118 a 0, contenido claro desde y = 0
+function drawIcon(ctx, kind, x, y, col, k = 1) {
+  ctx.save(); ctx.translate(x, y); ctx.scale(k, k); x = 0; y = 0;
+  ctx.strokeStyle = rgb(col); ctx.lineWidth = 3.2; ctx.lineCap = 'round';
+  if (kind === 'search') {                                   // lupa con persona
+    ctx.beginPath(); ctx.arc(x, y, 17, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x + 12, y + 12); ctx.lineTo(x + 26, y + 26); ctx.stroke();
+    ctx.beginPath(); ctx.arc(x, y - 4, 5, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(x, y + 11, 9, Math.PI * 1.15, Math.PI * 1.85); ctx.stroke();
+  } else if (kind === 'chat') {                              // globos de conversación
+    ctx.beginPath(); ctx.roundRect(x - 18, y - 16, 26, 20, 4); ctx.stroke();
+    ctx.beginPath(); ctx.roundRect(x - 4, y - 4, 26, 20, 4); ctx.stroke();
+  } else if (kind === 'bell') {
+    ctx.beginPath(); ctx.arc(x, y, 14, Math.PI, 0); ctx.lineTo(x + 16, y + 14); ctx.lineTo(x - 16, y + 14); ctx.closePath(); ctx.stroke();
+  } else if (kind === 'support') {
+    ctx.beginPath(); ctx.arc(x, y, 15, Math.PI * 0.9, Math.PI * 2.1); ctx.stroke();
+    ctx.beginPath(); ctx.arc(x, y + 2, 9, 0, Math.PI * 2); ctx.stroke();
+  }
+  ctx.restore();
+}
+const CARDS = { x: [33, 276], w: 225, h: 224, y: [135, 383], r: 18 };
+const HOME = makeCanvas(536, 900, 0, -130, (ctx) => {
+  rr(ctx, 0, -130, 536, 1030, 0, C.navy);
+  rr(ctx, 0, 0, 536, 900, 12, C.light);
+  statusBar(ctx, 50, 498, -80, [90, 94, 142], 20);
+  text(ctx, 'Stratis', 26, -12, `800 58px ${FONT}`, C.white);
+  rr(ctx, 432, -32, 40, 9, 4, [64, 68, 112]);
+  text(ctx, 'Hello', 28, 62, `400 37px ${FONT}`, [56, 60, 102]);
+  ctx.font = `400 37px ${FONT}`; const wh = ctx.measureText('Hello ').width;
+  text(ctx, 'Oscar', 28 + wh, 62, `700 37px ${FONT}`, [26, 30, 68]);
+  text(ctx, 'Welcome to eStratis', 28, 90, `400 18px ${FONT}`, C.gray);
+  const [x1, x2] = CARDS.x, [y1, y2] = CARDS.y, w = CARDS.w, h = CARDS.h;
+  rr(ctx, x1, y1, w, h, CARDS.r, C.orange);
+  rr(ctx, x2, y1, w, h, CARDS.r, C.navy);
+  drawIcon(ctx, 'search', x1 + 52, y1 + 60, [96, 70, 92], 1.45);
+  drawIcon(ctx, 'chat', x2 + 56, y1 + 58, [78, 82, 128], 1.45);
+  text(ctx, 'My Talent', x1 + 20, y1 + 170, `700 23px ${FONT}`, [96, 70, 94]);
+  text(ctx, 'New Talent', x2 + 18, y1 + 170, `700 23px ${FONT}`, [80, 84, 130]);
+  rr(ctx, x1, y2, w, h + 30, CARDS.r, [80, 84, 132]);
+  rr(ctx, x2, y2, w, h + 30, CARDS.r, [80, 84, 132]);
+  drawIcon(ctx, 'bell', x1 + 40, y2 + 46, [52, 56, 98], 1.4);
+  circle(ctx, x1 + 73, y2 + 75, 24, C.red);
+  text(ctx, '9', x1 + 73, y2 + 83, `700 21px ${FONT}`, [96, 84, 120], 'center');
+  drawIcon(ctx, 'support', x2 + 58, y2 + 55, [50, 54, 96], 1.45);
+  text(ctx, 'Notification', x1 + 12, y2 + 165, `500 21px ${FONT}`, [48, 52, 94]);
+  text(ctx, 'Center', x1 + 12, y2 + 195, `500 21px ${FONT}`, [48, 52, 94]);
+  text(ctx, 'Customer', x2 + 18, y2 + 163, `500 21px ${FONT}`, [48, 52, 94]);
+  text(ctx, 'Support', x2 + 18, y2 + 193, `500 21px ${FONT}`, [48, 52, 94]);
+});
+// Página "nuevo servicio" (toma C, después de la transición)
+const SERVICE = makeCanvas(536, 900, 0, -130, (ctx) => {
+  rr(ctx, 0, -130, 536, 1030, 0, C.light);
+  // ilustración (medida al final de la toma): círculo lavanda con hojas azules, mano que sostiene un celular
+  const cx = 268, cy = 225;
+  circle(ctx, cx, cy, 113, [70, 76, 127]);
+  ctx.fillStyle = rgb([50, 62, 128]);
+  for (const [a, r, l] of [[2.6, 98, 20], [3.0, 100, 16], [3.5, 96, 18], [0.2, 102, 18], [-0.35, 98, 16], [0.75, 96, 14]]) {
+    ctx.beginPath(); ctx.ellipse(cx + Math.cos(a) * r, cy + Math.sin(a) * r, l, 7, a + 1.2, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.fillStyle = rgb(C.salmon);                             // palma, debajo del celular
+  ctx.beginPath(); ctx.moveTo(205, 290); ctx.bezierCurveTo(230, 345, 330, 350, 352, 300); ctx.lineTo(340, 260); ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(190, 152, 12, 22, -0.3, 0, Math.PI * 2); ctx.fill();          // dedo a la izquierda
+  rr(ctx, 196, 85, 137, 230, 15, [22, 26, 62]);              // celular
+  rr(ctx, 202, 91, 125, 218, 11, [78, 83, 130]);
+  circle(ctx, 263, 142, 16, [70, 52, 80]);
+  ctx.fillStyle = rgb([40, 34, 66]); ctx.beginPath(); ctx.arc(263, 137, 13, Math.PI * 1.05, Math.PI * 1.95); ctx.fill();
+  rr(ctx, 225, 183, 64, 10, 4, [44, 58, 134]);
+  for (let i = 0; i < 3; i++) rr(ctx, 229, 212 + i * 11, 48 - i * 10, 4, 2, [62, 66, 110]);
+  ctx.fillStyle = rgb(C.salmon);                             // dedos sobre el borde derecho del celular
+  ctx.beginPath(); ctx.moveTo(318, 150); ctx.bezierCurveTo(345, 130, 372, 150, 374, 200);
+  ctx.bezierCurveTo(376, 250, 365, 300, 335, 318); ctx.bezierCurveTo(318, 300, 312, 250, 316, 210); ctx.closePath(); ctx.fill();
+  // textos
+  const reg = `400 27px ${FONT}`, bold = `700 27px ${FONT}`, p1 = 'Do you require a ', p2 = 'new service', p3 = ' for';
+  ctx.font = reg; const w1 = ctx.measureText(p1).width, w3 = ctx.measureText(p3).width;
+  ctx.font = bold; const w2 = ctx.measureText(p2).width;
+  const x0 = cx - (w1 + w2 + w3) / 2;
+  text(ctx, p1, x0, 404, reg, [38, 42, 82]);
+  text(ctx, p2, x0 + w1, 404, bold, C.dark);
+  text(ctx, p3, x0 + w1 + w2, 404, reg, [38, 42, 82]);
+  text(ctx, 'your area or project?', cx, 442, reg, [38, 42, 82], 'center');
+  text(ctx, 'We provide you with the best qualified personnel', cx, 490, `400 16px ${FONT}`, [50, 54, 96], 'center');
+  text(ctx, 'for your project. Start your process now.', cx, 518, `400 16px ${FONT}`, [50, 54, 96], 'center');
+});
+// Texto "Time" que aparece en la espalda del celular C
+const TIME = makeCanvas(110, 46, -55, -34, (ctx) => { text(ctx, 'Time', 0, 0, `700 30px ${FONT}`, [86, 90, 136], 'center'); });
+
+// =====================================================================================
+// Render: escena nítida (shader) -> desenfoque gaussiano separable -> pase final
+// =====================================================================================
+const canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, preserveDrawingBuffer: !Q.has('play') });
+renderer.setPixelRatio(Q.has('play') ? Math.min(2, devicePixelRatio) : 1);
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -1, 1);
+const quadScene = (mat) => { const s = new THREE.Scene(); const m = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat); m.frustumCulled = false; s.add(m); return s; };
+const VS = `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
+const rtOpts = { depthBuffer: false, type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter };
+const rtA = new THREE.WebGLRenderTarget(4, 4, rtOpts), rtB = new THREE.WebGLRenderTarget(4, 4, rtOpts);
+
+const NBALL = 8;
+const v2 = () => new THREE.Vector2(), v4 = () => new THREE.Vector4();
+const U = {
+  uX0: { value: 0 }, uScene: { value: 0 }, uBlobs: { value: BLOBS },
+  uBall: { value: Array.from({ length: NBALL }, v4) },          // x, y, r, grupo (0/1/2 lavanda, 3 rojo; −1 apagada)
+  uPhO: { value: v2() }, uPhM: { value: v4() }, uPhD: { value: v4() }, uPhR: { value: v4() }, uRim1: { value: new THREE.Vector3() }, uRim2: { value: new THREE.Vector3() },
+  uBkO: { value: v2() }, uBkM: { value: v4() }, uBkOn: { value: 0 }, uBkP: { value: v4() },
+  uSlide: { value: v2() },
+  tLogin: { value: LOGIN.tex }, rLogin: { value: LOGIN.rect }, tHome: { value: HOME.tex }, rHome: { value: HOME.rect },
+  tServ: { value: SERVICE.tex }, rServ: { value: SERVICE.rect }, tTime: { value: TIME.tex }, rTime: { value: TIME.rect },
+};
+const f4 = (v) => Number(v).toFixed(4);
+const col = (c) => `vec3(${c.map((x) => f4(x / 255)).join(', ')})`;
+const sceneMat = new THREE.ShaderMaterial({
+  uniforms: U, depthTest: false, depthWrite: false, vertexShader: VS,
+  fragmentShader: `
+    precision highp float;
+    uniform float uX0, uScene, uBlobs, uBkOn;
+    uniform vec2 uSlide;
+    uniform vec4 uBall[${NBALL}];
+    uniform vec2 uPhO, uBkO;
+    uniform vec4 uPhM, uPhD, uPhR, uBkM, uBkP;
+    uniform vec3 uRim1, uRim2;
+    uniform sampler2D tLogin, tHome, tServ, tTime;
+    uniform vec4 rLogin, rHome, rServ, rTime;
+    const vec3 BG = ${col(C.bg)};
+
+    float smin(float a, float b, float k) { float h = max(k - abs(a - b), 0.0) / k; return min(a, b) - h * h * k * 0.25; }
+    float sdBox(vec2 p, vec4 r, float rad) {                 // rectángulo (x0, y0, x1, y1) con esquinas redondeadas
+      vec2 c = (r.xy + r.zw) * 0.5, h = (r.zw - r.xy) * 0.5;
+      vec2 q = abs(p - c) - h + rad;
+      return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rad;
+    }
+    vec2 toLocal(vec2 p, vec2 o, vec4 m) {                   // m = inversa de [u v] (columnas): (a, b, c, d)
+      vec2 d = p - o; return vec2(m.x * d.x + m.z * d.y, m.y * d.x + m.w * d.y);
+    }
+    vec4 page(sampler2D t, vec4 r, vec2 q) {                 // muestra una página; a = 0 fuera de ella
+      vec2 uv = (q - r.xy) / r.zw;
+      if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) return vec4(0.0);
+      return vec4(texture2D(t, uv).rgb, 1.0);
+    }
+    // distancia de la unión suave de un grupo de círculos
+    float blobD(vec2 p, float g) {
+      float d = 1e5;
+      for (int i = 0; i < ${NBALL}; i++) {
+        vec4 b = uBall[i];
+        if (abs(b.w - g) > 0.5) continue;
+        d = smin(d, length(p - b.xy) - b.z, ${f4(K_BLOB)});
+      }
+      return d;
+    }
+    float blobMin(vec2 p, float g) {
+      float d = 1e5;
+      for (int i = 0; i < ${NBALL}; i++) { vec4 b = uBall[i]; if (abs(b.w - g) > 0.5) continue; d = min(d, length(p - b.xy) - b.z); }
+      return d;
+    }
+    vec3 blobCol(vec2 p, float g, vec3 c) {
+      float d = blobD(p, g);
+      if (d > 1.0) return c;
+      vec2 n = normalize(vec2(blobD(p + vec2(2.0, 0.0), g) - blobD(p - vec2(2.0, 0.0), g), blobD(p + vec2(0.0, 2.0), g) - blobD(p - vec2(0.0, 2.0), g)) + 1e-5);
+      vec3 base = ${col([39, 47, 122])};
+      // borde inferior más cian (como el original), interior apenas más violeta abajo
+      float rim = (1.0 - smoothstep(0.0, 34.0, -d)) * smoothstep(0.1, 0.9, n.y);
+      float crease = clamp((blobMin(p, g) - d) / 30.0, 0.0, 1.0) * smoothstep(-90.0, -10.0, d);
+      base = mix(base, ${col([36, 37, 114])}, crease * 0.5);
+      base = mix(base, ${col([40, 50, 122])}, (1.0 - smoothstep(0.0, 60.0, -d)) * smoothstep(0.2, 0.9, -n.y) * 0.8);
+      base = mix(base, ${col([42, 60, 124])}, rim * 0.9);
+      return mix(base, c, smoothstep(-0.7, 0.7, d));
+    }
+    vec3 redCol(vec2 p, vec3 c) {
+      float d = 1e5;
+      for (int i = 0; i < ${NBALL}; i++) { vec4 b = uBall[i]; if (abs(b.w - 3.0) > 0.5) continue; d = min(d, length(p - b.xy) - b.z); }
+      vec3 r = mix(${col([70, 27, 46])}, ${col([62, 31, 57])}, clamp((p.y - 330.0) / 160.0, 0.0, 1.0));
+      return mix(r, c, smoothstep(-0.7, 0.7, d));
+    }
+    // cuerpo de un celular: pantalla (disp), bisel oscuro y canto metálico
+    // devuelve rgb y a (a = 0 fuera del celular); s = 1 si es pantalla
+    vec4 phoneBody(vec2 q, vec4 disp, float rad, vec2 bz, out float s) {
+      float d = sdBox(q, disp, rad);
+      s = 0.0;
+      if (d < 0.0) { s = 1.0; return vec4(0.0, 0.0, 0.0, 1.0); }
+      if (d > bz.x + bz.y) return vec4(0.0);
+      float aa = 1.0 - smoothstep(bz.x + bz.y - 0.8, bz.x + bz.y + 0.2, d);
+      if (d < bz.x) return vec4(${col([7, 8, 30])}, 1.0);
+      float k = (d - bz.x) / bz.y;                            // canto: claro adentro, más oscuro afuera
+      return vec4(mix(uRim1, uRim2, k), aa);
+    }
+    // espalda de celular (tomas B y C): cuerpo, módulo de cámaras, lentes, flash, franja de reflejo
+    vec4 phoneBack(vec2 q, float scn) {
+      vec4 body = vec4(0.0);
+      float d = sdBox(q, vec4(0.0, 0.0, scn < 1.5 ? 420.0 : 700.0, 900.0), scn < 1.5 ? 70.0 : 58.0);
+      if (d > 0.5) return vec4(0.0);
+      float a = 1.0 - smoothstep(-0.5, 0.5, d);
+      vec2 l1 = vec2(110.0, 96.0), l2 = vec2(110.0, 201.0), fl = vec2(205.0, 152.0);
+      if (scn < 1.5) {                                        // toma B: espalda oscura, lente oscura, flash claro
+        vec3 c = ${col([9, 11, 39])};
+        if (d > -4.0) c = ${col([13, 15, 43])};
+        vec2 qq = q - uBkP.xy;                                 // módulo de cámaras (posición medida aparte)
+        if (length(qq - l1) < 44.0) c = ${col([15, 17, 45])};
+        if (length(qq - l1) < 32.0) c = ${col([7, 8, 32])};
+        if (length(qq - l1 - vec2(4.0, -6.0)) < 6.0) c = ${col([24, 34, 84])};
+        if (length(qq - l2) < 44.0) c = ${col([15, 17, 45])};
+        if (length(qq - l2) < 32.0) c = ${col([7, 8, 32])};
+        if (length(qq - fl) < 21.0) c = ${col([74, 74, 104])};
+        return vec4(c, a);
+      }
+      // toma C
+      // borde del reflejo oscuro que avanza (x local medida a la altura y = 440 del cuadro, local ≈ 322);
+      // va inclinado (más a la derecha arriba) y arriba es un degradado ancho, abajo es nítido
+      float edge = uBkP.x + 0.25 * (322.0 - q.y);
+      float wd = mix(2.0, 45.0, clamp((322.0 - q.y) / 280.0, 0.0, 1.0));
+      float darkSide = 1.0 - smoothstep(edge - wd, edge + wd, q.x);
+      float lead = uBkP.y + 0.25 * (322.0 - q.y);
+      float shade = smoothstep(lead - 2.0, lead + 2.0, q.x);   // zona oscura a la derecha (antes del reflejo)
+      vec3 c = mix(${col([29, 33, 58])}, ${col([11, 13, 38])}, max(darkSide, shade));
+      if (d > -7.0) c = mix(c, ${col([46, 50, 84])}, 0.85);   // canto claro
+      float m = sdBox(q, vec4(32.0, 24.0, 262.0, 268.0), 46.0);
+      if (m < 0.0) c = mix(c, ${col([32, 35, 62])}, 1.0 - max(darkSide, shade) * 0.75);
+      for (int i = 0; i < 2; i++) {
+        vec2 lc = i == 0 ? l1 : l2;
+        float r = length(q - lc);
+        if (r < 46.0) {
+          float dark = 1.0 - smoothstep(edge - 1.0, edge + 1.0, q.x);
+          vec3 lit = r < 40.0 ? ${col([54, 67, 117])} : ${col([36, 40, 72])};
+          vec3 dk = r < 34.0 ? ${col([10, 11, 38])} : ${col([30, 33, 62])};
+          if (r < 7.0) dk = ${col([30, 42, 100])};
+          c = mix(lit, dk, dark);
+        }
+      }
+      if (length(q - fl) < 21.0) c = ${col([72, 72, 106])};
+      if (length(q - vec2(205.0, 98.0)) < 4.0) c = ${col([14, 16, 40])};
+      // texto "Time"
+      vec2 tuv = (q - vec2(uBkP.z, 322.0) - rTime.xy) / rTime.zw;
+      if (tuv.x > 0.0 && tuv.y > 0.0 && tuv.x < 1.0 && tuv.y < 1.0) { vec4 tm = texture2D(tTime, tuv); c = mix(c, tm.rgb, tm.a * uBkP.w); }
+      return vec4(c, a);
+    }
+
+    void main() {
+      vec2 p = vec2(uX0 + gl_FragCoord.x, ${f4(REF.h)} - gl_FragCoord.y);
+      vec3 c = BG;
+      // manchas lavanda y círculos rojos (detrás de todo)
+      if (uBlobs > 0.5) {
+        c = blobCol(p, 0.0, c);
+        c = blobCol(p, 1.0, c);
+        c = blobCol(p, 2.0, c);
+        c = redCol(p, c);
+      }
+      // espalda de celular (B: delante de las manchas; C: a la izquierda)
+      if (uBkOn > 0.5) {
+        vec2 qb = toLocal(p, uBkO, uBkM);
+        vec4 b = phoneBack(qb, uScene);
+        c = mix(c, b.rgb, b.a);
+      }
+      // celular de frente
+      vec2 q = toLocal(p, uPhO, uPhM);
+      float scr;
+      vec4 body = phoneBody(q, uPhD, uPhR.x, uPhR.yz, scr);
+      if (scr > 0.5) {
+        vec3 sc;
+        if (uScene < 0.5) sc = page(tLogin, rLogin, q).rgb;
+        else if (uScene < 1.5) sc = page(tHome, rHome, q).rgb;
+        else {
+          float xn = uSlide.x;                                   // borde izquierdo de la página nueva
+          if (q.x >= xn) sc = page(tServ, rServ, q - vec2(xn, 0.0)).rgb;
+          else sc = page(tHome, rHome, q + vec2(uSlide.y, 0.0)).rgb * (1.0 - 0.1 * clamp(uSlide.y / 200.0, 0.0, 1.0));
+        }
+        c = sc;
+      } else c = mix(c, body.rgb, body.a);
+      gl_FragColor = vec4(c, 1.0);
+    }`,
+});
+const blurMat = new THREE.ShaderMaterial({
+  uniforms: { tSrc: { value: null }, uDir: { value: v2() }, uSigma: { value: BLUR } },
+  depthTest: false, depthWrite: false, vertexShader: VS,
+  fragmentShader: `
+    precision highp float;
+    uniform sampler2D tSrc; uniform vec2 uDir; uniform float uSigma;
+    varying vec2 vUv;
+    void main() {
+      if (uSigma < 0.01) { gl_FragColor = texture2D(tSrc, vUv); return; }
+      vec3 s = vec3(0.0); float w = 0.0;
+      for (int i = -18; i <= 18; i++) {
+        float x = float(i), k = exp(-x * x / (2.0 * uSigma * uSigma));
+        s += texture2D(tSrc, vUv + uDir * x).rgb * k; w += k;
+      }
+      gl_FragColor = vec4(s / w, 1.0);
+    }`,
+});
+const finalMat = new THREE.ShaderMaterial({
+  uniforms: { tSrc: { value: rtA.texture }, uRes: { value: v2() }, uK: { value: 1 }, uX0: { value: 0 }, uRt: { value: v2() }, uDim: { value: DIM } },
+  depthTest: false, depthWrite: false, vertexShader: VS,
+  fragmentShader: `
+    precision highp float;
+    uniform sampler2D tSrc; uniform vec2 uRes, uRt; uniform float uK, uX0, uDim;
+    void main() {
+      vec2 px = gl_FragCoord.xy;
+      vec2 p = vec2((px.x - uRes.x * 0.5) / uK + ${f4(REF.w / 2)}, (uRes.y - px.y) / uK);
+      vec2 uv = vec2((p.x - uX0) / uRt.x, 1.0 - p.y / uRt.y);
+      vec3 c = texture2D(tSrc, uv).rgb;
+      c = ${col(C.bg)} + (c - ${col(C.bg)}) * uDim;
+      c += (fract(sin(dot(px, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;   // tramado contra bandas
+      gl_FragColor = vec4(c, 1.0);
+    }`,
+});
+const sScene = quadScene(sceneMat), sBlur = quadScene(blurMat), sFinal = quadScene(finalMat);
+
+// ---------- Estado por cuadro ----------
+const setAffine = (O, M, a) => {                           // a = { o, u, v } -> origen e inversa de [u v]
+  const [ux, uy] = a.u, [vx, vy] = a.v, det = ux * vy - vx * uy;
+  O.value.set(a.o[0], a.o[1]);
+  M.value.set(vy / det, -uy / det, -vx / det, ux / det);
+};
+function setPhone(ph) {
+  setAffine(U.uPhO, U.uPhM, ph); U.uPhD.value.set(...ph.disp); U.uPhR.value.set(ph.rad, ...ph.bz, 0);
+  U.uRim1.value.set(...ph.rim[0].map((x) => x / 255)); U.uRim2.value.set(...ph.rim[1].map((x) => x / 255));
+}
+function setBalls(list) {
+  for (let i = 0; i < NBALL; i++) { const b = list[i]; U.uBall.value[i].set(...(b || [0, 0, 0, -1])); }
+}
+function update(f) {
+  if (f < CUT_B) {                                           // ---- toma A
+    U.uScene.value = 0;
+    const L = track(FIT_A.L, f), R = track(FIT_A.R, f);
+    setBalls([...L.map((b) => [...b, 0]), ...R.map((b) => [...b, 1])]);
+    setPhone(PH_A);
+    U.uBkOn.value = 0;
+  } else if (f < CUT_C) {                                    // ---- toma B
+    U.uScene.value = 1;
+    const d = f - CUT_B;
+    const small = f < 92 ? [341 - 0.2 * d, 79 + 1.2 * d + 0.001 * d * d, lerp(61, 67, d / 41), 0] : [...track(SMALL_B, f), 0];
+    const [rcy, rh] = track(RIGHT_B, f), right = [1094, rcy, Math.sqrt(rh * rh + 36), 1];
+    const [lowA, lowB] = track(FIT_B, f)[0];
+    setBalls([small, [...lowA, 0], [...lowB, 0], right]);
+    const ph = phoneB(f);
+    setPhone(ph);
+    setAffine(U.uBkO, U.uBkM, backB(f)); U.uBkOn.value = 1;
+    U.uBkP.value.set(-34, -27, 0, 0);
+  } else {                                                   // ---- toma C
+    U.uScene.value = 2;
+    const tt = (f - CUT_C) / FPS;
+    const ry = 494 - 21.4 * tt - 7.14 * tt * tt, ry2 = 449 - (494 - ry) * 0.6;
+    setBalls([[133, ry, 103, 3], [1063, ry2, 52, 3]]);
+    const ph = phoneC(f);
+    setPhone(ph);
+    const bk = backC(f); setAffine(U.uBkO, U.uBkM, bk); U.uBkOn.value = 1;
+    // reflejo: bordes y texto "Time" medidos (x del cuadro a la altura y = 440) y pasados a x local
+    U.uBkP.value.set(track(TRAIL, f) - bk.o[0], track(LEAD, f) - bk.o[0], track(TIME_X, f) - bk.o[0], clamp01((f - 180) / 8));
+    U.uSlide.value.set(track(SLIDE_NEW, f), track(SLIDE_OLD, f));
+  }
+}
+
+let rtW = REF.w;
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false);
+  const buf = renderer.getDrawingBufferSize(new THREE.Vector2());
+  const k = buf.y / REF.h;                                   // se escala por altura y se centra
+  rtW = Math.ceil(buf.x / k) + 2;
+  rtA.setSize(rtW, REF.h); rtB.setSize(rtW, REF.h);
+  const x0 = REF.w / 2 - rtW / 2;
+  U.uX0.value = x0;
+  finalMat.uniforms.uRes.value.copy(buf); finalMat.uniforms.uK.value = k; finalMat.uniforms.uX0.value = x0;
+  finalMat.uniforms.uRt.value.set(rtW, REF.h);
+}
+function render(sec) {
+  update(frameOf(sec));
+  renderer.setRenderTarget(rtA); renderer.render(sScene, camera);
+  blurMat.uniforms.tSrc.value = rtA.texture; blurMat.uniforms.uDir.value.set(1 / rtW, 0);
+  renderer.setRenderTarget(rtB); renderer.render(sBlur, camera);
+  blurMat.uniforms.tSrc.value = rtB.texture; blurMat.uniforms.uDir.value.set(0, 1 / REF.h);
+  renderer.setRenderTarget(rtA); renderer.render(sBlur, camera);
+  renderer.setRenderTarget(null); renderer.render(sFinal, camera);
+}
+
+resize();
+let lastT = qn('t', 0);
+addEventListener('resize', () => { resize(); render(lastT); });
+window.DUR = DUR;
+window.seek = (s) => { lastT = s; render(s); };
+window.stats = { tomas: 3, cortes: [CUT_B / FPS, CUT_C / FPS], cuadrosRepetidos: STEP ? DUPS.size : 0, blur: BLUR };
+window.seek(lastT);
+if (Q.has('play')) {
+  const t0 = performance.now() - lastT * 1000;
+  const loop = (now) => { window.seek(((now - t0) / 1000) % DUR); requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>

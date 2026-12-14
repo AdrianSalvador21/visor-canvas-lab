@@ -1,0 +1,20 @@
+{
+  "name": "stratis-light-flow",
+  "version": "1.0.0",
+  "description": "Loop de 14 s: haz de líneas curvas que suben de abajo hacia arriba con luz fluyendo. Three.js en canvas (en vivo) + render determinista con Chrome headless y ffmpeg",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "preview": "node serve.mjs",
+    "stills": "node render.mjs --stills 0,3.5,7,10.5,13.967,14",
+    "loopcheck": "node render.mjs --loopcheck",
+    "render": "node render.mjs",
+    "render:60": "node render.mjs --fps 60",
+    "finalize": "node finalize.mjs",
+    "build": "node render.mjs && node render.mjs --loopcheck && node finalize.mjs"
+  },
+  "dependencies": {
+    "puppeteer-core": "^23.11.1",
+    "three": "^0.170.0"
+  }
+}

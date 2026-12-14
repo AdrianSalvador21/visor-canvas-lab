@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KYC Fibras de Luz</title>
+<!--
+  Réplica del banner "Managed Kyc Remediation" (ref/: cuadros del video original de 8 s, 1302×478, 30 fps).
+  Cintas de luz azul hechas de fibras finas (como pelo o seda) sobre azul noche: a la izquierda una cinta ancha baja en
+  diagonal hacia abajo a la derecha; al centro-derecha una cinta casi vertical que se curva hacia la derecha abajo; a la
+  derecha, un remolino de arcos concéntricos (centro cerca de (1300, 180)). Todo ondula despacio; entre 1.5 y 5.5 s una
+  bruma de luz llena el hueco oscuro del centro y se retira.
+  Cómo está hecho (un solo shader de pantalla completa):
+    · data/luz.png   : la luz de baja frecuencia medida en el original (celdas de ~8 px, una clave cada 1/3 s, 24 claves).
+    · data/flujo.png : la orientación de las fibras medida en el original (tensor de estructura, celdas de ~25 px, 24 claves).
+    · data/textura.png: cuánto se notan las fibras en el original (contraste relativo del detalle fino, 24 claves).
+    · Las fibras se generan por integral de línea (LIC): ruido fijo integrado a lo largo de las líneas de flujo (anchas ±len px,
+      finas ±60 px), que se mece de lado con 3 y 4 ciclos por loop; más pelos sueltos tenues en las zonas oscuras.
+    · color = FONDO + (luz − FONDO) · (1 + fibras · textura · gain) + pelos; la luz se interpola con Catmull-Rom periódico.
+  Coordenadas: px del cuadro de referencia (x a la derecha, y hacia abajo). El cuadro se escala por altura y se centra.
+  Loop determinista (window.seek): las claves son periódicas (la 24 es la 0), el ruido es fijo y el vaivén tiene ciclos
+  enteros, así que t = DUR es t = 0.
+  Parámetros: ?play · ?t=2 · ?dim=1 (intensidad de la luz) · ?fibers=1 (contraste de las fibras) · ?len=150 (largo de
+              integración, px) · ?width=1 (grosor de las fibras) · ?hair=1 (pelos sueltos) · ?sway=16 (vaivén de las fibras, px) · ?gain=2.1 (contraste base de las fibras) · ?seed=3 · ?x3 (vista aclarada como ref/*-x3.png)
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: #070b25; overflow: hidden; }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+</style>
+<script type="importmap">{ "imports": { "three": "./node_modules/three/build/three.module.js" } }</script>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<script type="module">
+import * as THREE from 'three';
+THREE.ColorManagement.enabled = false;                    // los colores se usan tal cual (sRGB), sin conversión a lineal
+
+const Q = new URLSearchParams(location.search);
+const qn = (k, d) => (Q.has(k) ? Number(Q.get(k)) : d);
+const DUR = 8;                                            // fijo: los mapas medidos cubren 8 s
+const REF = { w: 1302, h: 478 };
+const NK = 24, TX = 6;                                    // 24 claves (1/3 s), mosaico 6×4
+const LUZ = { w: 163, h: 60 }, FLUJO = { w: 53, h: 20 };
+
+// ---------- Renderer ----------
+const canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, preserveDrawingBuffer: !Q.has('play') });
+renderer.setPixelRatio(Q.has('play') ? Math.min(2, devicePixelRatio) : 1);
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+const scene = new THREE.Scene();
+const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -1, 1);
+
+const loadTex = (url) => new Promise((res, rej) => new THREE.TextureLoader().load(url, (t) => {
+  t.colorSpace = THREE.NoColorSpace; t.flipY = false; t.generateMipmaps = false;
+  t.minFilter = t.magFilter = THREE.LinearFilter; t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping; t.needsUpdate = true; res(t);
+}, undefined, rej));
+
+const U = {
+  uT: { value: 0 }, uK: { value: 1 }, uRes: { value: new THREE.Vector2(1, 1) },
+  uLuz: { value: null }, uFlujo: { value: null },
+  uDim: { value: qn('dim', 1) }, uFib: { value: qn('fibers', 1) }, uLen: { value: qn('len', 150) },
+  uWidth: { value: qn('width', 1) }, uHair: { value: qn('hair', 1) }, uGain: { value: qn('gain', 2.1) }, uSway: { value: qn('sway', 16) }, uTex: { value: null }, uX3: { value: Q.has('x3') ? 1 : 0 }, uNoise: { value: null },
+};
+
+// ---------- Ruido fijo con semilla (textura 256×256, se repite): R fino, G ancho, B pelos ----------
+function mulberry32(a) {
+  return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+{
+  const rnd = mulberry32(qn('seed', 3)), N = 256, d = new Uint8Array(N * N * 4);
+  for (let i = 0; i < N * N * 4; i++) d[i] = Math.floor(rnd() * 256);
+  const t = new THREE.DataTexture(d, N, N, THREE.RGBAFormat);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.minFilter = t.magFilter = THREE.LinearFilter; t.generateMipmaps = false; t.needsUpdate = true;
+  U.uNoise.value = t;
+}
+const f1 = (x) => x.toFixed(1);
+const mat = new THREE.ShaderMaterial({
+  uniforms: U, depthTest: false, depthWrite: false,
+  vertexShader: `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: `
+        uniform float uSway, uGain, uT, uK, uDim, uFib, uLen, uWidth, uHair, uX3;
+    uniform vec2 uRes;
+    uniform sampler2D uLuz, uFlujo, uTex, uNoise;
+    const vec3 BG = vec3(7.0, 11.0, 37.0) / 255.0;          // fondo medido
+    const vec2 REF = vec2(${f1(REF.w)}, ${f1(REF.h)});
+    const vec2 C = vec2(1300.0, 180.0);                      // centro del remolino (solo para orientar el sentido del flujo)
+    const int STEPS = 64, FSTEPS = 26, LSTEPS = 8;
+
+    // muestra de un mosaico: celda (cw×ch) de la clave k, con filtrado lineal sin sangrar entre claves
+    vec4 tile(sampler2D tex, vec2 cells, float k, vec2 p) {
+      vec2 c = clamp(p / REF * cells - 0.5, vec2(0.0), cells - 1.0) + 0.5;
+      vec2 o = vec2(mod(k, ${f1(TX)}), floor(k / ${f1(TX)})) * cells;
+      return texture2D(tex, (o + c) / (cells * vec2(${f1(TX)}, ${f1(NK / TX)})));
+    }
+    // Catmull-Rom periódico entre claves
+    vec4 crom(vec4 a, vec4 b, vec4 c, vec4 d, float f) {
+      return b + 0.5 * f * (c - a + f * (2.0 * a - 5.0 * b + 4.0 * c - d + f * (3.0 * (b - c) + d - a)));
+    }
+    float K0, KF;
+    vec3 luz(vec2 p) {
+      vec2 cl = vec2(${f1(LUZ.w)}, ${f1(LUZ.h)});
+      float km = mod(K0 + ${f1(NK - 1)}, ${f1(NK)}), k1 = mod(K0 + 1.0, ${f1(NK)}), k2 = mod(K0 + 2.0, ${f1(NK)});
+      return crom(tile(uLuz, cl, km, p), tile(uLuz, cl, K0, p), tile(uLuz, cl, k1, p), tile(uLuz, cl, k2, p), KF).rgb;
+    }
+    vec4 nz(vec2 q) { return texture2D(uNoise, q / 256.0); }
+    // dirección de la fibra en p (vector unitario, sentido elegido girando alrededor del remolino)
+    vec2 dir(vec2 p) {
+      vec2 cl = vec2(${f1(FLUJO.w)}, ${f1(FLUJO.h)});
+      vec2 a = tile(uFlujo, cl, K0, p).rg, b = tile(uFlujo, cl, mod(K0 + 1.0, ${f1(NK)}), p).rg;
+      vec2 cs = mix(a, b, KF) * 255.0 / 127.0 - 128.0 / 127.0;
+      float th = 0.5 * atan(cs.y, cs.x + 1e-6);
+      vec2 d = vec2(cos(th), sin(th));
+      vec2 v = p - C, ref = vec2(v.y, -v.x);
+      return dot(d, ref) < 0.0 ? -d : d;
+    }
+    // fibras: finas (≈4 px, integradas en ±FSTEPS pasos) y anchas (≈14 px, en ±STEPS); pelos sueltos (≈2.5 px)
+    float fibF(vec2 q) { return nz(q / (4.0 * uWidth)).r; }
+    float fibB(vec2 q) { return nz(q / (14.0 * uWidth) + 91.0).g; }
+    // vaivén de las fibras: se corren de lado (perpendicular al flujo) con 3 y 4 ciclos por loop, con fase que cambia
+    // despacio en el espacio (zonas de ~200 px): en las tiras de tiempo del original las fibras zigzaguean así.
+    vec2 sway(vec2 q, vec2 d) {
+      vec4 n = nz(q / 200.0 + 300.0);
+      float a = uSway * (0.7 * sin(6.2831853 * (3.0 * uT / 8.0 + n.a)) + 0.45 * sin(6.2831853 * (4.0 * uT / 8.0 + n.r)));
+      return q + vec2(-d.y, d.x) * a;
+    }
+
+    void main() {
+      vec2 px = gl_FragCoord.xy;
+      vec2 p = vec2((px.x - uRes.x * 0.5) / uK + REF.x * 0.5, (uRes.y - px.y) / uK);
+      float kf = uT * ${f1(NK / DUR)};
+      K0 = floor(kf); KF = kf - K0;
+      // LIC: ruido integrado a lo largo de la línea de flujo, hacia adelante y hacia atrás (punto medio, RK2).
+      // En el mismo recorrido: la luz medida se promedia en ±LSTEPS pasos (suaviza las celdas a lo largo de la fibra)
+      // y los pelos sueltos (ruido fino integrado en un tramo corto).
+      vec2 ps = sway(p, dir(p));
+      float h = uLen / float(STEPS), s = fibB(ps), ws = 1.0, sf = fibF(ps), wf = 1.0;
+      vec3 L = luz(p); float wl = 1.0;
+      float hs = nz(ps / 2.5 + 37.0).b, wh = 1.0;
+      for (int side = 0; side < 2; side++) {
+        float sg = side == 0 ? 1.0 : -1.0;
+        vec2 q = p, d0 = dir(p) * sg;
+        for (int i = 1; i <= STEPS; i++) {
+          vec2 d1 = dir(q + d0 * h * 0.5) * sg;
+          if (dot(d1, d0) < 0.0) d1 = -d1;
+          q += d1 * h; d0 = d1;
+          float w = 0.5 + 0.5 * cos(3.14159265 * float(i) / float(STEPS + 1));
+          vec2 qs = sway(q, d1);
+          s += fibB(qs) * w; ws += w;
+          if (i <= FSTEPS) { float w4 = 0.5 + 0.5 * cos(3.14159265 * float(i) / float(FSTEPS + 1)); sf += fibF(qs) * w4; wf += w4; }
+          if (i <= 20) { float w2 = 0.5 + 0.5 * cos(3.14159265 * float(i) / 21.0); hs += nz(qs / 2.5 + 37.0).b * w2; wh += w2; }
+          if (i <= LSTEPS && mod(float(i), 2.0) < 0.5) { float w3 = 1.0 - float(i) / float(LSTEPS + 1); L += luz(q) * w3; wl += w3; }
+        }
+      }
+      L /= wl;
+      // desvíos normalizados (≈ desvío 1) de las fibras anchas y finas
+      s = 0.4 * (s / ws - 0.5) / 0.045 + 0.6 * (sf / wf - 0.5) / 0.04;
+      // contraste de las fibras medido en el original (data/textura.png): fuerte en las cintas nítidas, casi nulo en la bruma
+      vec2 cl = vec2(${f1(FLUJO.w)}, ${f1(FLUJO.h)});
+      float A = mix(tile(uTex, cl, K0, p).r, tile(uTex, cl, mod(K0 + 1.0, ${f1(NK)}), p).r, KF) * 255.0 / 400.0;
+      float S = max(0.0, 1.0 + s * uGain * uFib * A);
+      float hz = (hs / wh - 0.5) / 0.06;                    // pelos: solo los picos del ruido integrado
+      float hair = smoothstep(1.2, 2.8, hz) * uHair;
+      vec3 col = BG + max(L - BG, 0.0) * S * uDim + vec3(3.0, 4.5, 7.0) / 255.0 * hair;
+      if (uX3 > 0.5) col = vec3(min(1.0, col.r * 3.0), min(1.0, col.g * 3.0), clamp((col.b * 255.0 - 30.0) * 2.5 + 30.0, 0.0, 255.0) / 255.0);
+      col += (fract(sin(dot(px, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;   // tramado
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+});
+const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat); quad.frustumCulled = false; scene.add(quad);
+
+// ---------- Tiempo ----------
+function seek(sec) {
+  U.uT.value = (((sec % DUR) + DUR) % DUR);
+  renderer.render(scene, camera);
+}
+function resize() {
+  renderer.setSize(innerWidth, innerHeight, false);
+  const buf = renderer.getDrawingBufferSize(new THREE.Vector2());
+  U.uRes.value.copy(buf); U.uK.value = buf.y / REF.h;    // se escala por altura; en pantallas más angostas se recortan los lados
+}
+
+let lastT = qn('t', 0);
+window.DUR = DUR;
+window.stats = { claves: NK, luz: `${LUZ.w}x${LUZ.h}`, flujo: `${FLUJO.w}x${FLUJO.h}`, len: U.uLen.value };
+window.ready = Promise.all([loadTex('./data/luz.png'), loadTex('./data/flujo.png'), loadTex('./data/textura.png')]).then(([a, b, c]) => {
+  U.uLuz.value = a; U.uFlujo.value = b; U.uTex.value = c;
+  resize();
+  addEventListener('resize', () => { resize(); seek(lastT); });
+  window.seek = (s) => { lastT = s; seek(s); };
+  window.seek(lastT);
+  if (Q.has('play')) {
+    const t0 = performance.now() - lastT * 1000;
+    const loop = (now) => { window.seek(((now - t0) / 1000) % DUR); requestAnimationFrame(loop); };
+    requestAnimationFrame(loop);
+  }
+});
+</script>
+</body>
+</html>

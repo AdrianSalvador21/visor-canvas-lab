@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hex Grid Loop</title>
+<!--
+  Réplica del banner "AI Engineering" (ref/: cuadros del video original de 8 s, 1302×478).
+  Tres capas de rejilla de hexágonos (lados verticales) a distintas profundidades que bajan de arriba hacia abajo:
+  la delantera es grande y nítida; la media y la trasera, más chicas, tenues y suaves, bajan más lento (paralaje).
+  Cada celda tiene su propio contorno, separado del vecino por un pasillo (contornos dobles), con nodos en los vértices.
+  Las celdas de las 3 capas se encienden al azar con efecto espejo (un reflejo barre la celda y queda una faceta clara)
+  y al apagarse dejan su contorno; siempre hay alguna celda prendida.
+  Todo se dibuja por píxel en un shader (rejilla, nodos y rellenos); encima, trazos finos a ±30° y verticales.
+  Coordenadas: px del cuadro de referencia (x a la derecha, y hacia abajo). El cuadro se escala por altura y se centra.
+  Loop determinista (window.seek): cada capa baja exactamente un período vertical de su rejilla por loop (2 filas),
+  y el horario de encendido de cada celda depende solo de claves que ese desplazamiento conserva, así que cierra sin costura.
+  Parámetros: ?play · ?t=2 · ?dur=8 · ?seed=3 · ?dim=1 (intensidad) · ?fill=1 (cantidad de encendidos)
+              ?lines=1 (cantidad de trazos) · ?layers=3 (1 = solo la delantera)
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: #070923; overflow: hidden; }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+</style>
+<script type="importmap">{ "imports": { "three": "./node_modules/three/build/three.module.js" } }</script>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<script type="module">
+import * as THREE from 'three';
+THREE.ColorManagement.enabled = false;                    // los colores se usan tal cual (sRGB), sin conversión a lineal
+
+const Q = new URLSearchParams(location.search);
+const qn = (k, d) => (Q.has(k) ? Number(Q.get(k)) : d);
+const DUR = qn('dur', 8), TAU = Math.PI * 2;
+const REF = { w: 1302, h: 478 };
+const SEED = qn('seed', 3), DIM = qn('dim', 1), NLAYERS = Math.max(1, Math.min(3, Math.round(qn('layers', 3))));
+
+// ---------- Capas (la delantera medida en ref/ref-2.3.png: celda con centro (463, 300), 375 px entre lados verticales) ----------
+// R: radio centro-vértice · ox, oy: centro de una celda en t=0 · gap: medio pasillo entre celdas · w: medio ancho del trazo
+// soft: suavidad extra (desenfoque) · a: opacidad de la capa · fill: probabilidad de cada uno de los 3 encendidos por celda
+// Cada capa baja 3R (dos filas) por loop: la delantera, 650 px en 8 s ≈ 81 px/s (medido en el original: ~75–80 px/s).
+const LAYERS = [
+  { R: 375 / Math.sqrt(3), ox: 463, oy: 300, gap: 7, w: 0.8, soft: 0.0, a: 1.0, fill: 0.32 },   // delantera
+  { R: 150, ox: 210, oy: 120, gap: 6, w: 1.2, soft: 1.6, a: 0.2, fill: 0.3 },                     // media
+  { R: 98, ox: 95, oy: 60, gap: 5, w: 1.6, soft: 3.0, a: 0.1, fill: 0.3 },                        // trasera
+].slice(0, NLAYERS).reverse();                            // se dibujan de atrás hacia adelante
+
+// ---------- Trazos finos (CPU, una sola geometría) ----------
+function mulberry32(a) {
+  return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+const rnd = mulberry32(SEED);
+const range = (a, b) => a + (b - a) * rnd();
+const pick = (a) => a[Math.floor(rnd() * a.length)];
+
+// ---------- Renderer ----------
+const canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: !Q.has('play') });
+renderer.setPixelRatio(Q.has('play') ? Math.min(2, devicePixelRatio) : 1);
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+const scene = new THREE.Scene();
+const camera = new THREE.OrthographicCamera(0, REF.w, 0, -REF.h, -10, 10);
+
+// ---------- Rejillas: un shader de pantalla completa con las capas ----------
+const MAXL = 3;
+const pad = (arr, f) => Array.from({ length: MAXL }, (_, i) => (arr[i] ? f(arr[i]) : 0));
+const U = {
+  uT: { value: 0 }, uK: { value: 1 }, uRes: { value: new THREE.Vector2(1, 1) }, uDim: { value: DIM }, uFillK: { value: qn('fill', 1) },
+  uSeed: { value: SEED }, uN: { value: LAYERS.length },
+  uR: { value: pad(LAYERS, (l) => l.R) }, uOx: { value: pad(LAYERS, (l) => l.ox) }, uOy: { value: pad(LAYERS, (l) => l.oy) },
+  uGap: { value: pad(LAYERS, (l) => l.gap) }, uW: { value: pad(LAYERS, (l) => l.w) }, uSoft: { value: pad(LAYERS, (l) => l.soft) },
+  uA: { value: pad(LAYERS, (l) => l.a) }, uFill: { value: pad(LAYERS, (l) => l.fill) },
+};
+const gridMat = new THREE.ShaderMaterial({
+  uniforms: U, depthTest: false, depthWrite: false,
+  vertexShader: `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: `
+    uniform float uT, uK, uDim, uFillK, uSeed, uN;
+    uniform vec2 uRes;
+    uniform float uR[${MAXL}], uOx[${MAXL}], uOy[${MAXL}], uGap[${MAXL}], uW[${MAXL}], uSoft[${MAXL}], uA[${MAXL}], uFill[${MAXL}];
+    const float PI = 3.14159265, SQ3 = 1.7320508, DUR = ${DUR.toFixed(4)};
+    const vec3 BG = vec3(7.0, 9.0, 35.0) / 255.0;
+    const vec3 LINE = vec3(0.1, 0.28, 0.68), NODE = vec3(0.2, 0.45, 0.85);
+
+    float hash(vec3 p) { p = fract(p * vec3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yxz + 33.33); return fract((p.x + p.y) * p.z); }
+
+    // axial (q, r) de la celda que contiene p, en una rejilla de hexágonos con lados verticales de radio R
+    vec2 hexCell(vec2 p, float R) {
+      float q = (SQ3 / 3.0 * p.x - p.y / 3.0) / R, r = (2.0 / 3.0 * p.y) / R;
+      vec3 c = vec3(q, r, -q - r), rc = floor(c + 0.5), d = abs(rc - c);
+      if (d.x > d.y && d.x > d.z) rc.x = -rc.y - rc.z; else if (d.y > d.z) rc.y = -rc.x - rc.z;
+      return rc.xy;
+    }
+    vec2 hexCenter(vec2 a, float R) { return R * vec2(SQ3 * (a.x + a.y * 0.5), 1.5 * a.y); }
+
+    // encendido aleatorio de una celda: hasta 3 eventos repartidos en el loop (sin oleadas: siempre hay celdas prendidas).
+    // Claves que conserva el desplazamiento de dos filas (q, r) -> (q - 1, r + 2): columna 2q + r y paridad de r.
+    // Devuelve el encendido (x) y el reflejo que barre la celda al prenderse (y), en la coordenada diagonal v (-1..1).
+    vec2 cellLight(float key, float prob, float v, float T) {
+      float f = 0.0, shine = 0.0;
+      for (int j = 0; j < 3; j++) {
+        float fj = float(j);
+        if (hash(vec3(key, fj + 1.0, uSeed)) >= prob) continue;
+        float s = hash(vec3(key, fj + 20.0, uSeed)) * DUR;
+        float hold = 0.6 + hash(vec3(key, fj + 40.0, uSeed)) * 1.4;
+        float lt = mod(T - s, DUR);
+        f = max(f, smoothstep(0.0, 0.45, lt) * (1.0 - smoothstep(0.45 + hold, 1.25 + hold, lt)));
+        float c = mix(-1.4, 1.4, clamp(lt / 0.75, 0.0, 1.0));                 // el reflejo cruza la celda en 0.75 s
+        shine = max(shine, exp(-pow((v - c) / 0.16, 2.0)) * (1.0 - smoothstep(0.55, 0.75, lt)));
+      }
+      return vec2(f, shine);
+    }
+
+    void main() {
+      vec2 px = gl_FragCoord.xy;
+      // px del cuadro de referencia (y hacia abajo), escalado por altura y centrado
+      vec2 p = vec2((px.x - uRes.x * 0.5) / uK + ${(REF.w / 2).toFixed(1)}, (uRes.y - px.y) / uK);
+      float T = mod(uT, DUR);
+      vec3 col = BG;
+      float aa = 1.0 / uK;                                   // 1 px de dispositivo, en px de referencia
+      for (int i = 0; i < ${MAXL}; i++) {
+        if (float(i) >= uN) break;
+        float R = uR[i];
+        // la capa baja 3R (dos filas) por loop
+        vec2 lp = p - vec2(uOx[i], uOy[i] + 3.0 * R * (T / DUR));
+        vec2 ax = hexCell(lp, R);
+        vec2 d = lp - hexCenter(ax, R);
+        float inr = R * SQ3 * 0.5;                          // apotema
+        float h = max(abs(d.x), abs(d.x) * 0.5 + abs(d.y) * SQ3 * 0.5);
+        float e = inr - h;                                  // distancia al borde de la celda (0 en el borde compartido)
+        float gap = uGap[i], soft = uSoft[i] + aa;
+        // contorno propio de la celda, a 'gap' del borde compartido: contornos dobles con el vecino
+        float line = 1.0 - smoothstep(uW[i], uW[i] + soft, abs(e - gap));
+        float glow = exp(-pow((e - gap) / (4.0 + soft * 2.0), 2.0)) * 0.035;
+        // nodos en los vértices del contorno
+        float rin = R - gap / cos(PI / 6.0);
+        float ang = atan(d.y, d.x), k = floor((ang + PI / 2.0) / (PI / 3.0) + 0.5);
+        float va = -PI / 2.0 + k * PI / 3.0;
+        float dn = length(d - rin * vec2(cos(va), sin(va)));
+        float node = 1.0 - smoothstep(2.6, 2.6 + soft + 1.0, dn);
+        float nodeGlow = exp(-pow(dn / 9.0, 2.0)) * 0.08;
+        // relleno al encenderse
+        float key = (2.0 * ax.x + ax.y) * 2.0 + mod(ax.y, 2.0) + float(i) * 1000.0;
+        float v = clamp((d.x * 0.6 + d.y) / R, -1.2, 1.2);    // diagonal de arriba-izquierda a abajo-derecha
+        vec2 L = cellLight(key, uFill[i] * uFillK, v, T);
+        float f = L.x;
+        float inside = smoothstep(gap - 0.5, gap + 1.5 + soft, e);
+        // color de la celda: azul 62 %, cian 24 %, lavanda 14 %; degradado vertical, más claro arriba
+        float hc = hash(vec3(key, 3.0, uSeed));
+        vec3 top = hc < 0.62 ? vec3(0.17, 0.36, 0.92) : hc < 0.86 ? vec3(0.14, 0.56, 0.74) : vec3(0.46, 0.46, 0.84);
+        vec3 bot = hc < 0.62 ? vec3(0.09, 0.19, 0.66) : hc < 0.86 ? vec3(0.08, 0.35, 0.58) : vec3(0.24, 0.25, 0.66);
+        float vy = clamp(d.y / R * 0.5 + 0.5, 0.0, 1.0);
+        vec3 fillCol = mix(top, bot, vy);
+        // efecto espejo: faceta superior-izquierda más clara (vidrio pulido) + reflejo que barre la celda al prenderse
+        float facet = smoothstep(0.02, -0.02, d.x * 0.35 + d.y + R * 0.18);
+        fillCol += vec3(0.1, 0.13, 0.2) * facet + vec3(0.45, 0.6, 0.9) * L.y * 0.55;
+        float fa = f * inside * 0.62 * min(1.0, uA[i] * 1.6);   // delantera completa; media y trasera más tenues
+        col = mix(col, fillCol, fa);
+        // borde superior claro mientras está encendida
+        col += vec3(0.35, 0.5, 0.9) * f * uA[i] * 0.35 * (1.0 - smoothstep(0.8, 2.2 + soft, abs(e - gap - 2.0))) * step(d.y, -inr * 0.25);
+        col += (LINE * (line * 0.45 + glow) + NODE * (node * 0.4 + nodeGlow)) * uA[i] * (1.0 + 0.6 * f);
+      }
+      col = BG + (col - BG) * uDim;
+      col += (fract(sin(dot(px, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;   // tramado
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+});
+const grid = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), gridMat); grid.frustumCulled = false; grid.renderOrder = 0; scene.add(grid);
+
+// ---------- Trazos finos a ±30° y verticales: aparecen, se deslizan y se apagan ----------
+const NL = Math.round(70 * qn('lines', 1));
+const LINES = [];
+for (let i = 0; i < NL; i++) {
+  const ang = pick([-30, 30, 150, -150, 90, 90]) * Math.PI / 180;
+  LINES.push({ x: range(-50, REF.w + 50), y: range(-20, REF.h + 20), dx: Math.cos(ang), dy: -Math.sin(ang), len: range(40, 200), s: rnd() * DUR, life: range(1.2, 3), slide: range(20, 70), br: range(0.2, 0.6) });
+}
+const lineGeo = new THREE.BufferGeometry();
+lineGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(NL * 6), 3));
+lineGeo.setAttribute('aA', new THREE.BufferAttribute(new Float32Array(NL * 2), 1));
+const lineMat = new THREE.ShaderMaterial({
+  uniforms: { uCol: { value: new THREE.Color('#8fb4f0') }, uDim: { value: DIM } }, transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending,
+  vertexShader: `attribute float aA; varying float vA; void main() { vA = aA; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `uniform vec3 uCol; uniform float uDim; varying float vA; void main() { gl_FragColor = vec4(uCol * vA * uDim, 1.0); }`,
+});
+const lineSeg = new THREE.LineSegments(lineGeo, lineMat); lineSeg.renderOrder = 1; lineSeg.frustumCulled = false; scene.add(lineSeg);
+
+// ---------- Tiempo ----------
+const env = (local, life, fin, fout) => Math.min(1, local / fin) * Math.min(1, (life - local) / fout);
+function seek(sec) {
+  const T = (((sec % DUR) + DUR) % DUR);
+  U.uT.value = T;
+  const P = lineGeo.attributes.position.array, A = lineGeo.attributes.aA.array;
+  LINES.forEach((l, i) => {
+    const local = (((T - l.s) % DUR) + DUR) % DUR, on = local < l.life;
+    const a = on ? l.br * Math.max(0, env(local, l.life, 0.3, 0.5)) : 0, sl = on ? l.slide * (local / l.life) : 0;
+    const x0 = l.x + l.dx * sl, y0 = l.y + l.dy * sl;
+    P.set([x0, -y0, 0, x0 + l.dx * l.len, -(y0 + l.dy * l.len), 0], i * 6); A[i * 2] = A[i * 2 + 1] = a;
+  });
+  lineGeo.attributes.position.needsUpdate = true; lineGeo.attributes.aA.needsUpdate = true;
+  renderer.render(scene, camera);
+}
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false);
+  const buf = renderer.getDrawingBufferSize(new THREE.Vector2());
+  U.uRes.value.copy(buf); U.uK.value = buf.y / REF.h;
+  const vw = REF.h * w / h;                               // se escala por altura; en pantallas más angostas se recortan los lados
+  camera.left = REF.w / 2 - vw / 2; camera.right = REF.w / 2 + vw / 2; camera.top = 0; camera.bottom = -REF.h;
+  camera.updateProjectionMatrix();
+}
+
+resize();
+let lastT = qn('t', 0);
+addEventListener('resize', () => { resize(); seek(lastT); });
+window.DUR = DUR;
+window.seek = (s) => { lastT = s; seek(s); };
+window.stats = { layers: LAYERS.length, lines: NL };
+window.seek(lastT);
+if (Q.has('play')) {
+  const t0 = performance.now() - lastT * 1000;
+  const loop = (now) => { window.seek(((now - t0) / 1000) % DUR); requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>

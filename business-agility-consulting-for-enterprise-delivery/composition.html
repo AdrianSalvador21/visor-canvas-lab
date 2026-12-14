@@ -1,0 +1,427 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ciudad Circuito Loop</title>
+<!--
+  Réplica del banner "Business Agility Consulting For Enterprise Delivery" (ref/: cuadros del video original de 8 s, 1302×478).
+  Vuelo hacia adelante por un pasillo vertical entre dos "ciudades-circuito" azules (izquierda y derecha): bloques con
+  techos cubiertos de tiras de ventanas, guiones y pistas de circuito, aristas luminosas, líneas largas a lo largo del
+  pasillo (radiales en pantalla), líneas transversales y polvo de luz. El fondo del pasillo queda oscuro: una banda
+  vertical en el centro del cuadro, donde todo está lejos y se pierde en la niebla.
+  Loop determinista: el mundo se repite cada PER en z (dibujado 2 veces seguidas) y la cámara avanza exactamente PER por
+  loop (window.seek). Las piezas miden menos de 1 unidad en z y vuelven al fondo detrás de la cámara; en el fondo aparecen
+  con niebla 0, sin saltos visibles.
+  Capas: escena aditiva (MSAA) → resplandor azul a 1/4 de resolución → suavizado leve → blanqueo de lo intenso →
+  fondo rgb(7,11,64) + saturación por canal hacia el pico medido (75,87,148).
+  Parámetros: ?play · ?t=2 · ?dur=8 · ?seed=7 · ?dim=1.1 (intensidad del contenido) · ?x3 (vista aclarada como
+              ref/*-x3.png) · ?bloom=0.7 · ?soft=0.9 (suavizado en px) · ?density=1.5 · ?speed=1 (vueltas por loop, entero)
+              ?per=5.4 (avance por loop) · ?fov=50 · ?fog=1 · ?xg=7 (ancho de la ciudad) · ?uz=0.9 · ?uy=0.16 (escala de patrones)
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: #070b40; overflow: hidden; }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+</style>
+<script type="importmap">{ "imports": { "three": "./node_modules/three/build/three.module.js" } }</script>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<script type="module">
+import * as THREE from 'three';
+THREE.ColorManagement.enabled = false;
+
+const Q = new URLSearchParams(location.search);
+const qn = (k, d) => (Q.has(k) ? Number(Q.get(k)) : d);
+const DUR = qn('dur', 8);
+const REF = { w: 1302, h: 478 };
+const VP = { x: 0.5, y: 0.487 };                      // punto de fuga medido (flujo óptico): (653, 233) px del cuadro
+const SEED = qn('seed', 7), DENSITY = qn('density', 1.5), SPEED = Math.max(1, Math.round(qn('speed', 1)));
+// La cámara avanza PER unidades por loop (velocidad medida: la mitad de la profundidad visible por loop). El mundo se repite
+// cada PER en z y se dibuja NCOPY veces seguidas: la profundidad visible es ZLEN - ZB (unidades = ancho de medio pasillo).
+const NCOPY = 2, PER = qn('per', 5.4), ZLEN = NCOPY * PER;
+const ZB = 1;                                          // las piezas vuelven al fondo 1 unidad detrás de la cámara
+const XW = 0.6, XG = qn('xg', 7), YM = 6;                        // pasillo |x| < 0.6; la ciudad llega hasta |x| = 7 y |y| < 6
+const BG = [7 / 255, 11 / 255, 64 / 255];              // fondo medido (banda central del original)
+const SAT = [68 / 255, 76 / 255, 84 / 255];            // máximo por canal sobre el fondo (pico medido ~ (75,87,148))
+
+// ---------- Azar determinista ----------
+function mulberry32(a) {
+  return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+const rnd = mulberry32(SEED);
+const range = (a, b) => a + (b - a) * rnd();
+const pick = (arr) => arr[Math.floor(rnd() * arr.length)];
+
+// ---------- Atlas de patrones (canvas 2D, dibujado una vez; blanco sobre negro) ----------
+// u (horizontal del canvas) = a lo largo del pasillo (z) en techos; v = transversal.
+const TS = 128, TN = 8, PAD = 5;                       // 8×8 mosaicos de 128 px
+const atlas = document.createElement('canvas'); atlas.width = atlas.height = TS * TN;
+const ctx = atlas.getContext('2d');
+ctx.fillStyle = '#000'; ctx.fillRect(0, 0, atlas.width, atlas.height);
+const TILES = { strips: [], dashes: [], circuit: [], dots: [], front: [], bar: -1, dot: -1, blob: -1 };
+let nextTile = 0;
+function tile(draw) {
+  const i = nextTile++, ox = (i % TN) * TS, oy = Math.floor(i / TN) * TS;
+  ctx.save(); ctx.translate(ox + PAD, oy + PAD); ctx.beginPath(); ctx.rect(0, 0, TS - 2 * PAD, TS - 2 * PAD); ctx.clip();
+  draw(TS - 2 * PAD); ctx.restore(); return i;
+}
+const lum = (a) => `rgba(255,255,255,${a})`;
+// tiras de ventanas alargadas en u (vistas de lado se ven como guiones radiales)
+for (let k = 0; k < 14; k++) TILES.strips.push(tile((S) => {
+  const nx = 2 + Math.floor(rnd() * 5), ny = 3 + Math.floor(rnd() * 9), cw = S / nx, ch = S / ny, fill = range(0.55, 0.85), th = range(0.3, 0.6), on = range(0.45, 0.85);
+  for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) if (rnd() < on) {
+    ctx.fillStyle = lum(range(0.35, 1)); ctx.fillRect(i * cw + cw * (1 - fill) / 2, j * ch + ch * (1 - th) / 2, cw * fill, Math.max(2, ch * th));
+  }
+}));
+// guiones de datos: filas con trazos de largo variable
+for (let k = 0; k < 12; k++) TILES.dashes.push(tile((S) => {
+  const ny = 4 + Math.floor(rnd() * 10), ch = S / ny;
+  for (let j = 0; j < ny; j++) { if (rnd() < 0.3) continue; let x = rnd() * 20; const a = range(0.3, 1);
+    while (x < S) { const L = range(6, 40); if (rnd() < 0.7) { ctx.fillStyle = lum(a * range(0.6, 1)); ctx.fillRect(x, j * ch + ch * 0.3, L, Math.max(2, ch * 0.35)); } x += L + range(4, 24); } }
+}));
+// paneles de circuito: marco, pistas horizontales/verticales y pads
+for (let k = 0; k < 14; k++) TILES.circuit.push(tile((S) => {
+  ctx.fillStyle = lum(range(0.4, 0.8)); const w = 2;
+  if (rnd() < 0.7) { ctx.fillRect(0, 0, S, w); ctx.fillRect(0, S - w, S, w); ctx.fillRect(0, 0, w, S); ctx.fillRect(S - w, 0, w, S); }
+  for (let i = 0; i < 10; i++) { ctx.fillStyle = lum(range(0.3, 0.9)); const y = Math.floor(rnd() * S), x = rnd() * S * 0.5;
+    if (rnd() < 0.6) ctx.fillRect(x, y, range(20, S), 2); else ctx.fillRect(y, x, 2, range(15, S * 0.6)); }
+  for (let i = 0; i < 8; i++) { ctx.fillStyle = lum(range(0.5, 1)); ctx.fillRect(rnd() * S, rnd() * S, range(4, 14), range(3, 8)); }
+  if (rnd() < 0.5) { const gx = rnd() * S * 0.5, gy = rnd() * S * 0.5, n = 3 + Math.floor(rnd() * 4);
+    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) if (rnd() < 0.8) { ctx.fillStyle = lum(range(0.5, 1)); ctx.fillRect(gx + i * 9, gy + j * 7, 6, 4); } }
+}));
+// rejilla fina de puntos (bloques "pixelados")
+for (let k = 0; k < 6; k++) TILES.dots.push(tile((S) => {
+  const p = pick([6, 8, 10]), on = range(0.4, 0.8);
+  for (let x = 0; x < S; x += p) for (let y = 0; y < S; y += p) if (rnd() < on) { ctx.fillStyle = lum(range(0.3, 1)); ctx.fillRect(x, y, p * 0.6, p * 0.5); }
+}));
+// caras frontales: ventanas casi cuadradas
+for (let k = 0; k < 8; k++) TILES.front.push(tile((S) => {
+  const nx = 2 + Math.floor(rnd() * 5), ny = 1 + Math.floor(rnd() * 4), cw = S / nx, ch = S / ny;
+  for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) if (rnd() < 0.8) { ctx.fillStyle = lum(range(0.5, 1)); ctx.fillRect(i * cw + cw * 0.15, j * ch + ch * 0.12, cw * 0.7, ch * 0.76); }
+}));
+// barra de borde suave (líneas), punto y mancha redonda
+TILES.bar = tile((S) => { for (let j = 0; j < S; j++) { const d = Math.abs((j + 0.5) / S - 0.5) * 2; ctx.fillStyle = lum(Math.max(0, 1 - d * d)); ctx.fillRect(0, j, S, 1); } });
+TILES.dot = tile((S) => { for (let j = 0; j < S; j++) for (let i = 0; i < S; i += 4) { const d = Math.max(Math.abs((i + 2) / S - 0.5), Math.abs((j + 0.5) / S - 0.5)) * 2; ctx.fillStyle = lum(Math.max(0, 1 - d ** 4)); ctx.fillRect(i, j, 4, 1); } });
+TILES.blob = tile((S) => { ctx.fillStyle = lum(0.9); ctx.beginPath(); ctx.ellipse(S / 2, S / 2, S * 0.45, S * 0.3, 0, 0, Math.PI * 2); ctx.fill(); });
+
+const tex = new THREE.CanvasTexture(atlas);
+tex.colorSpace = THREE.NoColorSpace;
+tex.generateMipmaps = true; tex.minFilter = THREE.LinearMipmapLinearFilter; tex.magFilter = THREE.LinearFilter;
+// origen de un mosaico en el atlas (uv); el shader repite el mosaico con fract() y textureGrad (sin costuras de mipmap)
+const tileOrigin = (i) => [((i % TN) * TS + PAD) / (TS * TN), 1 - (Math.floor(i / TN) * TS + TS - PAD) / (TS * TN)];
+const TSCALE = (TS - 2 * PAD) / (TS * TN);
+
+// ---------- Renderer, escena y cámara ----------
+const canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, preserveDrawingBuffer: !Q.has('play') });
+renderer.setPixelRatio(Q.has('play') ? Math.min(2, devicePixelRatio) : 1);
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(qn('fov', 50), REF.w / REF.h, 0.02, 100);
+const FOG = qn('fog', 1);
+const U = { uT: { value: 0 }, uLen: { value: ZLEN }, uPer: { value: PER }, uZB: { value: ZB }, uFog: { value: FOG }, tAtlas: { value: tex } };
+
+// Movimiento común: cada pieza tiene una z de referencia que avanza hacia la cámara (SPEED vueltas por loop).
+// Niebla: nada en el borde del período (sin saltos), apagado gradual con la distancia, y se apaga al pasar la cámara.
+const MOVE = `
+  uniform float uT, uLen, uPer, uZB, uFog;
+  attribute float aZ0, aK;                                    // aK = copia del período (0 = la más cercana)
+  float zRef() { return mod(aZ0 + ${SPEED.toFixed(1)} * uT * uPer, uPer) - uPer + uZB - aK * uPer; }
+  float fog(float z) {
+    float d = -z;
+    return (1.0 - smoothstep((uLen - uZB) * 0.7, uLen - uZB, d))       // aparece en el fondo (en el borde del período vale 0)
+         * exp(-d * 0.03 * uFog)
+         * smoothstep(0.6, 2.6, d);                           // se apaga cerca de la cámara: el contenido visible queda a media distancia (medido: velocidad ~ proporcional a r)
+  }`;
+
+const stats = {};
+const YS = -1;                                         // espejo vertical del diseño con esta semilla: el original es más tenue abajo
+// ---------- Paneles texturizados (techos, caras laterales y frontales, puntos) ----------
+const PP = [], PUV = [], PT = [], PZ = [], PB = [], PC = [], PI = [];
+// quad con esquinas p0..p3 (locales, z <= 0), uv locales (en mosaicos; >1 = se repite), mosaico, z de referencia, brillo y tinte
+function quad(p, uv, ti, z0, b, c) {
+  const n = PP.length / 3, o = tileOrigin(ti);
+  for (let k = 0; k < 4; k++) { PP.push(p[k][0], YS * p[k][1], p[k][2]); PUV.push(...uv[k]); PT.push(...o); PZ.push(z0); PB.push(b); PC.push(...c); }
+  PI.push(n, n + 1, n + 2, n, n + 2, n + 3);
+}
+const TINTS = [[0.62, 0.78, 1.0], [0.62, 0.78, 1.0], [0.52, 0.8, 1.0], [0.72, 0.76, 1.0], [0.8, 0.86, 1.0], [0.62, 0.78, 1.0], [0.62, 0.78, 1.0], [0.35, 0.88, 1.0]];   // azul, blanco azulado, lavanda y algo de cian
+const tint = () => pick(TINTS);
+// escala de los patrones: un mosaico cubre UZ unidades a lo largo del pasillo y UY transversales
+const UZ = qn('uz', 0.9), UY = qn('uy', 0.16);
+// panel sobre un plano x = xs (techo de un bloque): y0..y1, z de zA (cerca) a zA - len (lejos); se trocea en piezas < 0.9 en z
+// rot: giro del panel dentro del plano (rad); 0 = alineado con el pasillo. Girados, sus tiras cruzan las radiales en diagonal.
+function wallPanel(xs, y0, y1, zA, len, ti, b, c, rot = 0) {
+  const n = Math.max(1, Math.ceil((len * Math.cos(rot)) / 0.8)), vo = rnd() * 4, uo = rnd() * 4, v0 = vo, v1 = vo + (y1 - y0) / UY;
+  const ux = Math.sin(rot), uz = -Math.cos(rot), wy = Math.cos(rot), wz = Math.sin(rot), W = y1 - y0;   // ejes del panel en (y, z)
+  for (let k = 0; k < n; k++) {
+    const a = (k / n) * len, e = ((k + 1) / n) * len;
+    const P = [[0, a], [W, a], [W, e], [0, e]].map(([t, u]) => [y0 + ux * u + wy * t, uz * u + wz * t]);
+    const zmax = Math.max(...P.map((p) => p[1]));      // referencia = esquina más cercana (todo lo demás queda detrás, z local <= 0)
+    quad(P.map(([py, pz]) => [xs, py, pz - zmax]),
+      [[uo + a / UZ, v1], [uo + a / UZ, v0], [uo + e / UZ, v0], [uo + e / UZ, v1]], ti, zA + zmax, b, c);
+  }
+}
+// panel sobre un plano y = ys (cara lateral de un bloque): x de xa a xb
+function floorPanel(ys, xa, xb, zA, len, ti, b, c) {
+  const n = Math.max(1, Math.ceil(len / 0.85)), v1 = Math.abs(xb - xa) / UY;
+  for (let k = 0; k < n; k++) {
+    const a = (k / n) * len, e = ((k + 1) / n) * len, za = zA - a;
+    quad([[xa, ys, 0], [xb, ys, 0], [xb, ys, a - e], [xa, ys, a - e]],
+      [[a / UZ, v1], [a / UZ, 0], [e / UZ, 0], [e / UZ, v1]], ti, za, b, c);
+  }
+}
+// panel frontal (plano z = zA, mira a la cámara); el mosaico se estira al rectángulo
+function frontPanel(xa, xb, ya, yb, zA, ti, b, c) {
+  quad([[xa, ya, 0], [xb, ya, 0], [xb, yb, 0], [xa, yb, 0]], [[0, 0.999], [0.999, 0.999], [0.999, 0], [0, 0]], ti, zA, b, c);
+}
+
+// ---------- Líneas (cintas que siempre miran a la cámara) ----------
+const LA = [], LB = [], LS = [], LE = [], LZ = [], LW = [], LBr = [], LC = [], LI = [];
+function line(a, b, z0, w, br, c) {
+  const n = LA.length / 3;
+  for (const [s, e] of [[-1, 0], [1, 0], [1, 1], [-1, 1]]) { LA.push(a[0], YS * a[1], a[2]); LB.push(b[0], YS * b[1], b[2]); LS.push(s); LE.push(e); LZ.push(z0); LW.push(w); LBr.push(br); LC.push(...c); }
+  LI.push(n, n + 1, n + 2, n, n + 2, n + 3);
+}
+// línea a lo largo del pasillo (z), troceada en piezas < 0.9
+function zLine(x, y, zA, len, w, br, c) {
+  const n = Math.max(1, Math.ceil(len / 0.85)), s = len / n;
+  for (let k = 0; k < n; k++) line([x, y, 0], [x, y, -s], zA - k * s, w, br, c);
+}
+// menos contenido hacia arriba y abajo: el original es más brillante cerca de la horizontal del punto de fuga (medido por sectores)
+const angW = (x, y) => { const q = Math.min(1, Math.max(0, (Math.abs(y) / Math.abs(x) - 0.35) / 1.6)); return 1 - 0.6 * q * q * (3 - 2 * q); };
+const bright = (lo, hi, pw = 2) => lo + (hi - lo) * Math.pow(rnd(), pw);   // la mayoría tenue, pocos muy brillantes
+
+// ---------- Ciudad: bloques a ambos lados del pasillo ----------
+let blocks = 0; const LAYERS = Math.max(1, Math.round(8 * DENSITY));
+// cúmulos: una máscara gruesa (celdas de 1.2 × ~1.3 unidades, periódica en z) deja huecos oscuros entre grupos de bloques.
+// Los valores se reparten estratificados por cuadrante (lado × arriba/abajo), así ningún lado queda sistemáticamente más brillante.
+const CY = 1.2, CNZ = Math.max(2, Math.round(PER / 1.3)), CNY = Math.ceil((YM + 1) / CY), CM = new Map();
+for (const sx of [-1, 1]) for (const hy of [-1, 1]) {
+  const n = CNY * CNZ, vals = Array.from({ length: n }, (_, i) => Math.pow((i + 0.5) / n, 1.4));
+  for (let i = n - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [vals[i], vals[j]] = [vals[j], vals[i]]; }
+  for (let a = 0; a < CNY; a++) for (let b = 0; b < CNZ; b++) CM.set(sx + ':' + (hy > 0 ? a : -1 - a) + ':' + b, vals[a * CNZ + b]);
+}
+const cmask = (sx, y, z) => CM.get(sx + ':' + Math.max(-CNY, Math.min(CNY - 1, Math.floor(y / CY))) + ':' + (((Math.floor(z / (PER / CNZ)) % CNZ) + CNZ) % CNZ));
+for (let layer = 0; layer < LAYERS; layer++) for (const sx of [-1, 1]) {
+  // filas en y con alturas variables; columnas en z dentro del período
+  let y = -YM;
+  while (y < YM) {
+    const dy = range(0.12, 0.7), gy = range(0.03, 0.25);
+    let z = rnd() * 0.5;
+    while (z < PER) {
+      const dz = range(0.3, 1.6), gz = range(0.08, 0.5);
+      const mk = cmask(sx, y + 0.3, z + 0.4);
+      const xr = XW + (XG - XW) * Math.pow(rnd(), 1.15), aw = angW(xr, y + dy / 2);
+      if (rnd() < (0.95 * mk + 0.04) * aw) {
+        blocks++;
+        // el techo (cara que mira al pasillo) está a |x| = xr: los bloques más altos llegan al borde del pasillo
+        const c = tint(), y0 = y, y1 = y + dy;
+        const zA = PER - z;                           // z0 de referencia (en el período)
+        const r = rnd(), b = bright(0.3, 2.2, 2) * (0.3 + 0.7 * mk);
+        const ti = r < 0.4 ? pick(TILES.strips) : r < 0.66 ? pick(TILES.dashes) : r < 0.93 ? pick(TILES.circuit) : pick(TILES.dots);
+        // 1-3 placas por techo (no lo cubren entero): bloques de patrón compactos y contrastados, como en el original
+        for (let k = 0, np = 1 + Math.floor(rnd() * 3); k < np; k++) {
+          const fy = range(0.3, 0.9), fz = range(0.25, 0.7), py = y0 + rnd() * (1 - fy) * dy, pz = rnd() * (1 - fz) * dz;
+          if (rnd() < 0.7) wallPanel(sx * xr, py, py + fy * dy, zA - pz, fz * dz, k ? pick(TILES.strips) : ti, b * range(0.7, 1.3), c,
+            rnd() < 0.45 ? (rnd() < 0.5 ? -1 : 1) * range(0.25, 0.8) : 0);
+        }
+        // aristas luminosas del techo (a lo largo del pasillo)
+        if (rnd() < 0.45) zLine(sx * xr, rnd() < 0.5 ? y0 : y1, zA, dz, 0.006, bright(0.4, 2.2), c);
+        // cara lateral (plano y): tiras horizontales hacia el fondo de la ciudad
+        if (rnd() < 0.25) floorPanel(rnd() < 0.5 ? y0 : y1, sx * xr, sx * Math.min(XG, xr + range(0.3, 1.5)), zA, dz, pick(TILES.dashes), bright(0.1, 0.6), c);
+        // bloque de ventanas en la cara frontal, junto al techo
+        if (rnd() < 0.3) {
+          const h = range(0.04, 0.15), ya = y0 + rnd() * Math.max(0, dy - 0.15), yb = Math.min(y1, ya + range(0.03, 0.12));
+          frontPanel(sx * xr, sx * (xr + h), ya, yb, zA, pick(TILES.front), bright(0.5, 2.2), c);
+        }
+        // líneas transversales en el techo (verticales en pantalla) y hacia el fondo (horizontales)
+        if (rnd() < 0.2) line([sx * xr, y0, 0], [sx * xr, y1, 0], zA - rnd() * dz, 0.004, bright(0.3, 1.4), c);
+        if (rnd() < 0.2) line([sx * xr, y0 + rnd() * dy, 0], [sx * Math.min(XG, xr + range(0.5, 2.5)), y0 + rnd() * dy, 0], zA - rnd() * dz, 0.004, bright(0.3, 1.2), c);
+      }
+      z += dz + gz;
+    }
+    y += dy + gy;
+  }
+}
+stats.blocks = blocks;
+
+// líneas largas sueltas a lo largo del pasillo (las estelas radiales dominantes)
+const PF = (PER / 10) * ((XG - XW) / 3.6);                                   // las cantidades sueltas están pensadas por cada 10 unidades de z y 3.6 de ancho de ciudad
+for (let i = 0; i < Math.round(450 * DENSITY * PF); i++) {
+  const sx = rnd() < 0.5 ? -1 : 1, x = sx * (XW + (XG - XW) * Math.pow(rnd(), 1.2)), y = range(-YM, YM);
+  const z0 = rnd() * PER; zLine(x, y, z0, range(0.3, 2.5), range(0.003, 0.01), bright(0.25, 2.2, 2.5) * (0.25 + cmask(sx, y, PER - z0)) * angW(x, y), tint());
+}
+// líneas oblicuas sobre los techos (pistas de circuito en diagonal): cruzan las radiales, como en el original
+for (let i = 0; i < Math.round(2000 * DENSITY * PF); i++) {
+  const sx = rnd() < 0.5 ? -1 : 1, x = sx * (XW + (XG - XW) * Math.pow(rnd(), 1.15)), y = range(-YM, YM), z0 = rnd() * PER;
+  const mk = cmask(sx, y, PER - z0), aw = angW(x, y); if (rnd() > (0.3 + mk) * aw) continue;
+  const a = (rnd() < 0.5 ? -1 : 1) * range(0.25, 0.9), L = range(0.04, 0.3), n = Math.max(1, Math.ceil((L * Math.cos(a)) / 0.8));
+  const br = bright(0.3, 1.8, 2) * (0.4 + mk), c = tint(), w = range(0.003, 0.008);
+  for (let k = 0; k < n; k++) {                        // troceada para que cada pieza mida < 0.85 en z
+    const da = (L * k) / n, de = (L * (k + 1)) / n;
+    line([x, y + da * Math.sin(a), 0], [x, y + de * Math.sin(a), -(de - da) * Math.cos(a)], z0 - da * Math.cos(a), w, br, c);
+  }
+}
+// tiras cortas de luz (guiones sueltos)
+for (let i = 0; i < Math.round(1900 * DENSITY * PF); i++) {
+  const sx = rnd() < 0.5 ? -1 : 1, x = sx * (XW + (XG - XW) * Math.pow(rnd(), 1.4)), y = range(-YM, YM);
+  const z0 = rnd() * PER, mk = cmask(sx, y, PER - z0); if (rnd() < (0.3 + mk) * angW(x, y)) zLine(x, y, z0, range(0.06, 0.4), range(0.012, 0.03), bright(0.4, 2.4, 2) * (0.4 + mk), tint());
+}
+// polvo de luz: puntos pequeños que miran a la cámara (unos pocos en el pasillo)
+for (let i = 0; i < Math.round(2500 * DENSITY * PF); i++) {
+  const inside = rnd() < 0.12, sx = rnd() < 0.5 ? -1 : 1;
+  const x = inside ? range(-1, 1) * XW : sx * (XW + (XG - XW) * rnd()), y = range(-YM, YM), s = inside ? range(0.003, 0.008) : range(0.005, 0.018);
+  frontPanel(x - s, x + s, y - s * 0.7, y + s * 0.7, rnd() * PER, TILES.dot, inside ? range(0.2, 0.7) : bright(0.3, 2.0), tint());
+}
+// manchas redondas grandes (raras)
+for (let i = 0; i < Math.round(10 * DENSITY * PF); i++) {
+  const sx = rnd() < 0.5 ? -1 : 1, x = sx * range(XW, XG * 0.7), y = range(-YM * 0.6, YM * 0.6), s = range(0.015, 0.035);
+  frontPanel(x - s, x + s, y - s, y + s, rnd() * PER, TILES.blob, range(0.6, 1.2), [0.45, 0.8, 1.0]);
+}
+
+// replica los atributos NCOPY veces (una por período) y agrega aK
+function copies(geo, attrs, index) {
+  const nv = attrs.position[0].length / attrs.position[1];
+  for (const [k, [arr, sz]] of Object.entries(attrs)) {
+    const out = new Float32Array(arr.length * NCOPY);
+    for (let c = 0; c < NCOPY; c++) out.set(arr, c * arr.length);
+    geo.setAttribute(k, new THREE.BufferAttribute(out, sz));
+  }
+  const K = new Float32Array(nv * NCOPY); for (let c = 0; c < NCOPY; c++) K.fill(c, c * nv, (c + 1) * nv);
+  geo.setAttribute('aK', new THREE.BufferAttribute(K, 1));
+  const I = new Uint32Array(index.length * NCOPY); for (let c = 0; c < NCOPY; c++) for (let i = 0; i < index.length; i++) I[c * index.length + i] = index[i] + c * nv;
+  geo.setIndex(new THREE.BufferAttribute(I, 1));
+}
+{
+  const geo = new THREE.BufferGeometry();
+  copies(geo, { position: [PP, 3], uv: [PUV, 2], aTile: [PT, 2], aZ0: [PZ, 1], aB: [PB, 1], aC: [PC, 3] }, PI);
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { ...U, uTS: { value: TSCALE } }, transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+    vertexShader: MOVE + `
+      attribute float aB; attribute vec3 aC; attribute vec2 aTile; varying vec2 vUv, vTile; varying vec3 vCol;
+      void main() {
+        vec3 p = position; p.z += zRef();
+        vCol = aC * aB * fog(p.z) * smoothstep(1.0, 3.2, -p.z); vUv = uv; vTile = aTile;   // los paneles muy cercanos se apagan: de cerca dominan las líneas
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+      }`,
+    fragmentShader: `
+      uniform sampler2D tAtlas; uniform float uTS; varying vec2 vUv, vTile; varying vec3 vCol;
+      void main() {
+        vec2 a = vTile + fract(vUv) * uTS;
+        gl_FragColor = vec4(vCol * textureGrad(tAtlas, a, dFdx(vUv) * uTS, dFdy(vUv) * uTS).r, 1.0);
+      }`,
+  });
+  const m = new THREE.Mesh(geo, mat); m.frustumCulled = false; scene.add(m);
+  stats.quads = (PI.length / 6) * NCOPY;
+}
+{
+  const geo = new THREE.BufferGeometry();
+  copies(geo, { position: [LA, 3], aEnd: [LB, 3], aSide: [LS, 1], aT: [LE, 1], aZ0: [LZ, 1], aW: [LW, 1], aB: [LBr, 1], aC: [LC, 3] }, LI);
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { ...U, uPxW: { value: 0.001 } }, transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+    vertexShader: MOVE + `
+      uniform float uPxW;
+      attribute vec3 aEnd, aC; attribute float aSide, aT, aW, aB; varying float vV; varying vec3 vCol;
+      void main() {
+        float zc = zRef();
+        vec3 a = position + vec3(0.0, 0.0, zc), b = aEnd + vec3(0.0, 0.0, zc);
+        vec3 p = mix(a, b, aT);
+        vec3 n = normalize(cross(b - a, p));                    // ancho perpendicular a la línea y al rayo de la cámara
+        float w = max(aW, uPxW * -p.z);                         // nunca más delgada que ~1 px (y se atenúa en proporción)
+        p += n * aSide * w * 0.5;
+        vCol = aC * aB * fog(p.z) * (aW / w); vV = aSide;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+      }`,
+    fragmentShader: `
+      varying float vV; varying vec3 vCol;
+      void main() { float d = min(abs(vV), 1.0); gl_FragColor = vec4(max(vCol, 0.0) * (1.0 - d * d), 1.0); }   // con MSAA el varying puede salir de [-1,1]`,
+  });
+  var lineU = mat.uniforms;
+  const m = new THREE.Mesh(geo, mat); m.frustumCulled = false; scene.add(m);
+  stats.lines = (LI.length / 6) * NCOPY;
+}
+
+// ---------- Posproceso: resplandor azul + fondo + saturación por canal ----------
+const rtOpts = { type: THREE.HalfFloatType, depthBuffer: false };
+const rtScene = new THREE.WebGLRenderTarget(1, 1, { ...rtOpts, samples: 4 });
+const rtS0 = new THREE.WebGLRenderTarget(1, 1, rtOpts), rtS1 = new THREE.WebGLRenderTarget(1, 1, rtOpts), rtS2 = new THREE.WebGLRenderTarget(1, 1, rtOpts);
+const quadScene = new THREE.Scene(), quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const quadMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2)); quadScene.add(quadMesh);
+const VS = `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
+const copyMat = new THREE.ShaderMaterial({
+  uniforms: { tSrc: { value: null }, uTx: { value: new THREE.Vector2() } }, vertexShader: VS,
+  fragmentShader: `uniform sampler2D tSrc; uniform vec2 uTx; varying vec2 vUv;
+    void main() { vec3 c = vec3(0.0); for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) c += texture2D(tSrc, vUv + (vec2(i, j) - 1.5) * uTx).rgb; gl_FragColor = vec4(c / 16.0, 1.0); }`,
+});
+const blurMat = new THREE.ShaderMaterial({
+  uniforms: { tSrc: { value: null }, uDir: { value: new THREE.Vector2() } }, vertexShader: VS,
+  fragmentShader: `uniform sampler2D tSrc; uniform vec2 uDir; varying vec2 vUv;
+    void main() { vec3 acc = vec3(0.0); float ws = 0.0;
+      for (int i = -8; i <= 8; i++) { float f = float(i), w = exp(-f * f / 24.0); acc += texture2D(tSrc, vUv + uDir * f).rgb * w; ws += w; }
+      gl_FragColor = vec4(acc / ws, 1.0); }`,
+});
+const compMat = new THREE.ShaderMaterial({
+  uniforms: { tSharp: { value: null }, tGlow: { value: null }, uDim: { value: qn('dim', 1.1) }, uBloom: { value: qn('bloom', 0.7) }, uSoft: { value: qn('soft', 0.9) }, uPx: { value: new THREE.Vector2() },
+    uBG: { value: new THREE.Vector3(...BG) }, uSat: { value: new THREE.Vector3(...SAT) }, uX3: { value: Q.has('x3') ? 1 : 0 } },
+  vertexShader: VS,
+  fragmentShader: `
+    uniform sampler2D tSharp, tGlow; uniform float uDim, uBloom, uX3, uSoft; uniform vec2 uPx; uniform vec3 uBG, uSat; varying vec2 vUv;
+    float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+    void main() {
+      vec2 o = uPx * uSoft;                                               // suavizado leve (el original es un video comprimido, no tan nítido)
+      vec3 c = texture2D(tSharp, vUv).rgb * 0.4 + 0.15 * (texture2D(tSharp, vUv + vec2(o.x, 0.0)).rgb + texture2D(tSharp, vUv - vec2(o.x, 0.0)).rgb + texture2D(tSharp, vUv + vec2(0.0, o.y)).rgb + texture2D(tSharp, vUv - vec2(0.0, o.y)).rgb);
+      c += uBloom * 1.6 * texture2D(tGlow, vUv).rgb * vec3(0.35, 0.6, 1.0);
+      c *= uDim;
+      float m = max(c.b, 1e-4);
+      c = mix(c, vec3(m), 0.65 * smoothstep(0.3, 1.6, m));               // lo intenso se blanquea (medido: p90 azul, p99 casi blanco)
+      vec3 col = uBG + uSat * (1.0 - exp(-c));                           // saturación por canal hacia el pico medido
+      if (uX3 > 0.5) col = clamp(vec3(col.r * 3.0, col.g * 3.0, (col.b - 30.0 / 255.0) * 2.5 + 30.0 / 255.0), 0.0, 1.0);   // = ref/*-x3.png
+      col += (hash(gl_FragCoord.xy) - 0.5) / 255.0;
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+});
+const pass = (mat, target) => { quadMesh.material = mat; renderer.setRenderTarget(target); renderer.render(quadScene, quadCam); };
+
+// ---------- Tiempo ----------
+function seek(sec) {
+  U.uT.value = (((sec % DUR) + DUR) % DUR) / DUR;
+  renderer.setRenderTarget(rtScene); renderer.setClearColor(0x000000, 1); renderer.clear(); renderer.render(scene, camera);
+  copyMat.uniforms.tSrc.value = rtScene.texture; copyMat.uniforms.uTx.value.set(1 / rtScene.width, 1 / rtScene.height); pass(copyMat, rtS0);
+  const bu = blurMat.uniforms;
+  bu.tSrc.value = rtS0.texture; bu.uDir.value.set(1 / rtS0.width, 0); pass(blurMat, rtS1);
+  bu.tSrc.value = rtS1.texture; bu.uDir.value.set(0, 1 / rtS0.height); pass(blurMat, rtS2);
+  compMat.uniforms.uPx.value.set(1 / rtScene.width, 1 / rtScene.height); compMat.uniforms.tSharp.value = rtScene.texture; compMat.uniforms.tGlow.value = rtS2.texture;
+  pass(compMat, null);
+}
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false);
+  const buf = renderer.getDrawingBufferSize(new THREE.Vector2());
+  rtScene.setSize(buf.x, buf.y);
+  for (const rt of [rtS0, rtS1, rtS2]) rt.setSize(Math.max(1, buf.x >> 2), Math.max(1, buf.y >> 2));
+  // fov vertical fijo (el cuadro se escala por altura y se centra); el punto de fuga se sube a y = VP.y desplazando la vista
+  camera.aspect = w / h;
+  camera.setViewOffset(w, h, (0.5 - VP.x) * w, (0.5 - VP.y) * h, w, h);
+  camera.updateProjectionMatrix();
+  // ancho mínimo de línea: ~1 px del cuadro de referencia, en unidades de mundo por unidad de distancia
+  lineU.uPxW.value = (2 * Math.tan((camera.fov * Math.PI) / 360)) / REF.h;
+}
+
+resize();
+let lastT = qn('t', 0);
+addEventListener('resize', () => { resize(); seek(lastT); });
+window.DUR = DUR;
+window.seek = (s) => { lastT = s; seek(s); };
+window.stats = stats;
+window.seek(lastT);
+if (Q.has('play')) {
+  const t0 = performance.now() - lastT * 1000;
+  const loop = (now) => { window.seek(((now - t0) / 1000) % DUR); requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>

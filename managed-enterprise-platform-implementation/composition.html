@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Circuito en Espejo</title>
+<!--
+  Réplica del banner "Managed Enterprise Platform Implementation" (ref/: cuadros del video original de 8 s, 1302×478).
+  Un circuito de bloques violeta sobre azul noche: barras verticales angostas (9 px) entre "rieles" horizontales y
+  tramos cortos pegados a los rieles, que se unen en T, cruces y L con esquinas redondeadas. Se dibuja solo el contorno
+  (trazo de ~2 px), en dos intensidades (contornos claros y tenues superpuestos); algunas piezas se encienden rellenas
+  de lavanda con un halo violeta. Las piezas aparecen y desaparecen de golpe y el dibujo entero se repite cada 2 s
+  (el original es un ciclo de 2 s repetido 4 veces).
+  Rejilla medida: columnas cada 35 px (centros en x = 300.5 + 35k), rieles cada 70 px (y = 29 + 70k).
+  Espejo: ejes verticales en x = 300.5 y x = 1000.5 (solo la franja de 700 px entre ellos es distinta).
+  Coordenadas: px del cuadro de referencia (x a la derecha, y hacia abajo). El cuadro se escala por altura y se centra.
+  Loop determinista (window.seek): cada pieza tiene inicio y vida dentro del ciclo de 2 s, y 8 s = 4 ciclos exactos.
+  Parámetros: ?play · ?t=2 · ?dur=8 · ?cycle=2 · ?seed=7 · ?dim=1 (intensidad) · ?density=1 (cantidad de piezas)
+              ?lit=1 (cantidad de piezas encendidas) · ?glow=1 (halo de las encendidas) · ?mirror=1 (0 = sin espejo)
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: #0b0c2e; overflow: hidden; }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+</style>
+<script type="importmap">{ "imports": { "three": "./node_modules/three/build/three.module.js" } }</script>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<script type="module">
+import * as THREE from 'three';
+THREE.ColorManagement.enabled = false;                    // los colores medidos se usan tal cual (sRGB)
+
+const Q = new URLSearchParams(location.search);
+const qn = (k, d) => (Q.has(k) ? Number(Q.get(k)) : d);
+const REF = { w: 1302, h: 478 };
+const CYC = qn('cycle', 2);                               // período del dibujo (medido: 2 s)
+const DUR = qn('dur', 8);                                 // múltiplo entero de CYC para que el loop cierre
+const SEED = qn('seed', 7), DIM = qn('dim', 1);
+
+// ---------- Renderer ----------
+const canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, preserveDrawingBuffer: !Q.has('play') });
+renderer.setPixelRatio(Q.has('play') ? Math.min(2, devicePixelRatio) : 1);
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+const scene = new THREE.Scene();
+const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -1, 1);
+
+const U = {
+  uT: { value: 0 }, uK: { value: 1 }, uRes: { value: new THREE.Vector2(1, 1) }, uDim: { value: DIM }, uSeed: { value: SEED },
+  uDens: { value: qn('density', 1) }, uLit: { value: qn('lit', 1) }, uGlow: { value: qn('glow', 1) }, uMirror: { value: qn('mirror', 1) },
+};
+const mat = new THREE.ShaderMaterial({
+  uniforms: U, depthTest: false, depthWrite: false,
+  vertexShader: `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: `
+    uniform float uT, uK, uDim, uSeed, uDens, uLit, uGlow, uMirror;
+    uniform vec2 uRes;
+    const float CYC = ${CYC.toFixed(4)};
+    const float AX = 300.5, SPAN = 700.0, CW = 35.0, RY0 = 29.0, RH = 70.0;
+    const float TA = 0.44, TB = 0.44, TL = 0.32, EX = 0.58;   // + EX: fracción de sitios que existen (vidas largas, como en el original)           // fracción del ciclo encendida: claros, tenues, encendidos (sobre los claros)
+    const float HD = 0.65, ND = 0.8, VD = 1.25;          // peso de cada tipo de pieza: tramos horizontales, nodos, barras verticales
+    const float SX = 80.0, SY = 60.0;                     // escala del campo que agrupa las piezas en racimos (px)
+    // colores medidos (0-255): fondo arriba/abajo, aumento del contorno claro y del tenue, relleno y halo de las encendidas
+    const vec3 BG_TOP = vec3(11.0, 11.0, 50.0) / 255.0, BG_BOT = vec3(9.0, 10.0, 42.0) / 255.0;
+    const vec3 LINE_A = vec3(56.0, 49.0, 78.0) / 255.0, LINE_B = vec3(13.0, 7.0, 26.0) / 255.0;
+    const vec3 IN_A = vec3(6.0, 2.0, 12.0) / 255.0, IN_B = vec3(2.0, 1.0, 4.0) / 255.0;
+    const vec3 LIT_FILL = vec3(73.0, 75.0, 121.0) / 255.0, LIT_EDGE = vec3(82.0, 72.0, 134.0) / 255.0;
+    const vec3 HALO = vec3(26.0, 6.0, 62.0) / 255.0;
+
+    float hash(vec3 p) { p = fract(p * vec3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yxz + 33.33); return fract((p.x + p.y) * p.z); }
+    float pick4(float h, float a, float b, float c, float d) { return h < 0.25 ? a : h < 0.5 ? b : h < 0.75 ? c : d; }
+
+    // distancia con signo a una caja [x0,x1]×[y0,y1] con esquinas redondeadas (radio r)
+    float sdBox(vec2 p, vec4 b, float r) {
+      vec2 c = 0.5 * (b.xy + b.zw), h = 0.5 * (b.zw - b.xy) - r;
+      vec2 q = abs(p - c) - h;
+      return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+    }
+    // unión suave (filete cóncavo en las uniones, como en el original)
+    float smin(float a, float b, float k) { float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0); return mix(b, a, h) - k * h * (1.0 - h); }
+
+    // ruido de valor 3D (la tercera coordenada separa capas)
+    const float NZ = 3.0;
+    float vn3(vec3 p) {
+      vec3 i = floor(p), f = p - i; f = f * f * (3.0 - 2.0 * f);
+      float z0 = mod(i.z, NZ), z1 = mod(i.z + 1.0, NZ);
+      float a = mix(mix(hash(vec3(i.xy, z0)), hash(vec3(i.xy + vec2(1, 0), z0)), f.x), mix(hash(vec3(i.xy + vec2(0, 1), z0)), hash(vec3(i.xy + vec2(1, 1), z0)), f.x), f.y);
+      float b = mix(mix(hash(vec3(i.xy, z1)), hash(vec3(i.xy + vec2(1, 0), z1)), f.x), mix(hash(vec3(i.xy + vec2(0, 1), z1)), hash(vec3(i.xy + vec2(1, 1), z1)), f.x), f.y);
+      return mix(a, b, f.z);
+    }
+    float foldX(float x) { if (uMirror < 0.5) return x; x = mod(x, 2.0 * SPAN); return x > SPAN ? 2.0 * SPAN - x : x; }
+    // Cada sitio (pieza posible) se prende una vez por ciclo: arranca en su fase y dura una fracción del ciclo (duty).
+    // La fase sale de un campo suave (las piezas vecinas aparecen y se apagan casi juntas: racimos que crecen y se encogen)
+    // más el azar de su tramo de columna y el suyo propio. Así cada cuadro se aleja del inicial en forma pareja hasta
+    // la mitad del ciclo y vuelve, como en el original.
+    float tc;                                              // tiempo dentro del ciclo, 0..1
+    float siteOn(vec2 c, float L, float duty) {
+      c.x = foldX(c.x);
+      float n = vn3(vec3(c / vec2(SX, SY) + vec2(L * 37.1 + uSeed * 3.7, L * 11.3), L * 1.37));
+      vec2 g = vec2(floor((floor(c.x / CW + 0.5) + 1.0) / 3.0), floor((c.y - RY0 + 9.0) / RH));   // bloque de 3 columnas × 1 banda
+      float st = fract(n * 2.0 + hash(vec3(g, L * 7.0 + uSeed)) + hash(vec3(floor(c * 0.5), L * 5.0 + uSeed)) * 0.15);   // + uniforme: fases parejas en el ciclo
+      float len = duty * (0.6 + 0.8 * hash(vec3(floor(c * 0.5), L * 3.0 + 77.0)));
+      float exists = L > 2.5 ? 1.0 : step(hash(vec3(floor(c / 35.0), L * 9.0 + 31.0 + uSeed)), EX);   // no todos los sitios se usan (por bloques de 35 px, para que las piezas sigan unidas)
+      return step(mod(tc - st, 1.0), len) * exists;
+    }
+    // une una caja prendida a la distancia acumulada
+    void addBox(inout float d, vec2 q, vec4 b, float on) { if (on > 0.5) d = min(d, sdBox(q, b, 2.0)); }
+
+    // distancia a la unión de las piezas prendidas de una capa alrededor de q
+    float layerDist(vec2 q, float i0, float j0, float L, float thr) {
+      float d = 1e3;
+      for (int di = -1; di <= 1; di++) {
+        float cx = (i0 + float(di)) * CW;
+        for (int dr = 0; dr <= 1; dr++) {                 // rieles arriba y abajo de la banda
+          float ry = RY0 + (j0 + float(dr)) * RH;
+          // nodo del cruce y medios tramos horizontales pegados al riel (izq/der × arriba/abajo)
+          addBox(d, q, vec4(cx - 4.5, ry - 9.0, cx + 4.5, ry + 9.0), siteOn(vec2(cx, ry), L, thr * ND));
+          addBox(d, q, vec4(cx - 19.5, ry - 9.0, cx + 2.0, ry + 1.0), siteOn(vec2(cx - 9.0, ry - 4.0), L, thr * HD));
+          addBox(d, q, vec4(cx - 2.0, ry - 9.0, cx + 19.5, ry + 1.0), siteOn(vec2(cx + 9.0, ry - 4.0), L, thr * HD));
+          addBox(d, q, vec4(cx - 19.5, ry - 1.0, cx + 2.0, ry + 9.0), siteOn(vec2(cx - 9.0, ry + 4.0), L, thr * HD));
+          addBox(d, q, vec4(cx - 2.0, ry - 1.0, cx + 19.5, ry + 9.0), siteOn(vec2(cx + 9.0, ry + 4.0), L, thr * HD));
+        }
+        for (int db = -1; db <= 1; db++) {                // tramos de la barra vertical (3 por banda)
+          float ry = RY0 + (j0 + float(db)) * RH;
+          addBox(d, q, vec4(cx - 4.5, ry + 7.0, cx + 4.5, ry + 28.0), siteOn(vec2(cx, ry + 18.0), L, thr * VD));
+          addBox(d, q, vec4(cx - 4.5, ry + 26.0, cx + 4.5, ry + 43.0), siteOn(vec2(cx, ry + 34.5), L, thr * VD));
+          addBox(d, q, vec4(cx - 4.5, ry + 41.0, cx + 4.5, ry + 63.0), siteOn(vec2(cx, ry + 52.0), L, thr * VD));
+        }
+      }
+      return d;
+    }
+
+    float litDist(vec2 q, float i0, float j0, float thrA, float thrL) {
+      float d = 1e3;
+      for (int di = -2; di <= 2; di++) {                 // ±2 columnas: el halo llega lejos
+        float cx = (i0 + float(di)) * CW;
+        for (int dr = -1; dr <= 2; dr++) {
+          float ry = RY0 + (j0 + float(dr)) * RH;
+          vec2 c = vec2(cx, ry);
+          if (siteOn(c, 3.0, thrL) * siteOn(c, 1.0, thrA) < 0.5) continue;
+          // pieza encendida irregular: el nodo más algunos brazos (arriba, abajo, izquierda, derecha)
+          vec4 hb = vec4(hash(vec3(foldX(cx), ry, 91.0 + uSeed)), hash(vec3(foldX(cx), ry, 92.0 + uSeed)),
+                         hash(vec3(foldX(cx), ry, 93.0 + uSeed)), hash(vec3(foldX(cx), ry, 94.0 + uSeed)));
+          d = min(d, sdBox(q, vec4(cx - 4.5, ry - 4.5, cx + 4.5, ry + 4.5), 1.0));
+          if (hb.x < 0.55) d = min(d, sdBox(q, vec4(cx - 4.5, ry - 14.0, cx + 4.5, ry + 1.0), 1.0));
+          if (hb.y < 0.55) d = min(d, sdBox(q, vec4(cx - 4.5, ry - 1.0, cx + 4.5, ry + 14.0), 1.0));
+          if (foldX(cx) != cx) hb.zw = hb.wz;
+          if (hb.z < 0.5) d = min(d, sdBox(q, vec4(cx - 17.5, ry - 4.5, cx + 1.0, ry + 4.5), 1.0));
+          if (hb.w < 0.5) d = min(d, sdBox(q, vec4(cx - 1.0, ry - 4.5, cx + 17.5, ry + 4.5), 1.0));
+        }
+      }
+      return d;
+    }
+
+    void main() {
+      vec2 px = gl_FragCoord.xy;
+      vec2 p = vec2((px.x - uRes.x * 0.5) / uK + ${(REF.w / 2).toFixed(1)}, (uRes.y - px.y) / uK);
+      tc = mod(uT, CYC) / CYC;
+      // plegado en espejo: X en 0..700 dentro de la franja única
+      vec2 q = vec2(foldX(p.x - AX), p.y);
+      float i0 = floor(q.x / CW + 0.5), j0 = floor((p.y - RY0) / RH);
+      float thrA = TA * uDens, thrB = TB * uDens;   // fracción del ciclo que pasa prendida cada pieza
+      float dA = layerDist(q, i0, j0, 1.0, thrA);          // contornos claros
+      float dB = layerDist(q, i0, j0, 2.0, thrB);          // contornos tenues
+      float dL = litDist(q, i0, j0, thrA, TL * uLit);   // piezas encendidas (relleno + halo)
+      float aa = 0.5 / uK + 0.35;
+      vec3 bg = mix(BG_TOP, BG_BOT, clamp(p.y / 478.0, 0.0, 1.0));
+      vec3 col = bg;
+      float lineA = 1.0 - smoothstep(0.4, 0.4 + aa, abs(dA));
+      float lineB = 1.0 - smoothstep(0.4, 0.4 + aa, abs(dB));
+      float haloA = exp(-abs(dA) / 1.8) * 0.2;
+      // la intensidad del trazo varía por zonas (unas piezas más claras que otras)
+      lineA *= 0.5 + 0.6 * vn3(vec3(q / vec2(55.0, 45.0) + uSeed, 0.5));
+      // contornos fragmentados: en celdas de 14 px parte del trazo no se ve (como en el original)
+      vec2 fc = floor(q / 14.0);
+      lineA *= step(0.12, hash(vec3(fc, uSeed + 5.0)));
+      lineB *= step(0.4, hash(vec3(fc + 0.5, uSeed + 9.0)));
+      col += LINE_B * lineB + IN_B * step(dB, 0.0);
+      col += IN_A * step(dA, 0.0) + LINE_A * (lineA + haloA);
+      // piezas encendidas: relleno lavanda, borde claro y halo violeta
+      float inL = 1.0 - smoothstep(-1.0, 0.5, dL);
+      col += HALO * uGlow * (exp(-max(dL, 0.0) / 10.0) * 0.9 + exp(-max(dL, 0.0) / 26.0) * 0.45) * smoothstep(-1.0, 1.0, dL);
+      col = mix(col, max(col, LIT_FILL), inL * 0.95);
+      col = max(col, LIT_EDGE * (1.0 - smoothstep(0.8, 0.8 + aa, abs(dL))));
+      col = min(col, vec3(104.0, 92.0, 182.0) / 255.0);      // máximo medido en el original
+      col = bg + (col - bg) * uDim;
+      col += (fract(sin(dot(px, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;   // tramado
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+});
+const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat); quad.frustumCulled = false; scene.add(quad);
+
+// ---------- Tiempo ----------
+function seek(sec) {
+  U.uT.value = (((sec % DUR) + DUR) % DUR);
+  renderer.render(scene, camera);
+}
+function resize() {
+  renderer.setSize(innerWidth, innerHeight, false);
+  const buf = renderer.getDrawingBufferSize(new THREE.Vector2());
+  U.uRes.value.copy(buf); U.uK.value = buf.y / REF.h;     // se escala por altura y se centra
+}
+
+resize();
+let lastT = qn('t', 0);
+addEventListener('resize', () => { resize(); seek(lastT); });
+window.DUR = DUR;
+window.seek = (s) => { lastT = s; seek(s); };
+window.stats = { cycle: CYC, dur: DUR, seed: SEED };
+window.seek(lastT);
+if (Q.has('play')) {
+  const t0 = performance.now() - lastT * 1000;
+  const loop = (now) => { window.seek(((now - t0) / 1000) % DUR); requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>

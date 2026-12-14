@@ -1,0 +1,1078 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Particle Brain Loop</title>
+<!--
+  Réplica de la referencia (ref/ref-a.png). Todo se posiciona en el sistema de coordenadas del cuadro
+  de referencia: 1917×701 px (≈2.73:1). El cuadro se escala por altura y se centra.
+  Loop de 7 s determinista: todo depende de t = segundos / 7 (window.seek).
+  Capas: canvas WebGL (fondo + halo de la esfera + cerebro + polvo) → SVG de circuitos encima (screen).
+  Parámetros: ?play  ·  ?t=3.5  ·  ?yaw0=… (pose inicial del cerebro, rad)
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: #090c23; overflow: hidden; }
+  #gl, #circuits { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  #circuits { mix-blend-mode: screen; pointer-events: none; }
+</style>
+<script type="importmap">{ "imports": { "three": "./node_modules/three/build/three.module.js" } }</script>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<svg id="circuits" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <filter id="glow" x="-10%" y="-60%" width="120%" height="220%"><feGaussianBlur stdDeviation="3.4"/></filter>
+    <filter id="glow-wide" x="-10%" y="-80%" width="120%" height="260%"><feGaussianBlur stdDeviation="6"/></filter>
+    <filter id="soft"><feGaussianBlur stdDeviation="0.75"/></filter>
+  </defs>
+  <g id="g-glow" filter="url(#glow)"></g>
+  <g id="g-pulse-wide" filter="url(#glow-wide)"></g>
+  <g id="g-base" filter="url(#soft)"></g>
+  <g id="g-pulse" filter="url(#soft)"></g>
+</svg>
+<script type="module">
+import * as THREE from 'three';
+import { sdf, gyriField as gyriBase, lobeOutlines, CAVITY_APEX, setVariant, LAB_GYRI } from './brain.js';
+
+const Q = new URLSearchParams(location.search);
+const qn = (k, d) => (Q.has(k) ? Number(Q.get(k)) : d);
+// MODO LABORATORIO (prueba): ?lab o ?spin=y => modelo anatómico completo (data/brain-lab.bin), pose lateral,
+// giro horizontal continuo y panel para rotarlo a mano. Sin estos parámetros todo queda como la versión aprobada.
+const LABM = Q.has('lab') || Q.get('spin') === 'y';
+if (LABM) setVariant('lab');
+const POSE_LAT = LABM || Q.get('pose') === 'lateral';
+const gyriField = LABM ? (x, y, z) => gyriBase(x, y, z, LAB_GYRI.freq, LAB_GYRI.warp) : gyriBase;
+const DUR = qn('dur', 14), TAU = Math.PI * 2;
+const ROT = qn('rot', 92.5);               // segundos por vuelta completa (otro 10 % más rápido: 180° cada ~46 s); efectos ciclan cada DUR
+
+// ---------- Medidas de la referencia (px del cuadro 1917×701) ----------
+const REF = { w: 1917, h: 701 };
+const SPHERE = { x: 960, y: 349, r: 413 };            // ajuste de círculo sobre el borde
+const BRAIN = LABM ? { x: 952, y: 352, ax: 300, ay: 205 } : { x: 952, y: 352, ax: 270, ay: 215 };   // lab: bruma ajustada al cerebro de costado   // centro del cerebro y semiejes de la bruma
+const COL = {                                          // 0..255, medidos
+  bg: [9, 12, 35],
+  line: [78, 92, 236],
+};
+const [CIRCUITS, RIM, BRAIN_BIN] = await Promise.all([fetch('data/circuits.json').then((r) => r.json()), fetch('data/rim.json').then((r) => r.json()), fetch(LABM ? 'data/brain-lab.bin' : 'data/brain.bin').then((r) => r.arrayBuffer())]);
+
+// ---------- Aleatoriedad con semilla ----------
+function mulberry32(a) {
+  return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+function perlin3(seed) {
+  const r = mulberry32(seed), p = new Uint8Array(512), base = [...Array(256).keys()];
+  for (let i = 255; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [base[i], base[j]] = [base[j], base[i]]; }
+  for (let i = 0; i < 512; i++) p[i] = base[i & 255];
+  const fade = (t) => t * t * t * (t * (t * 6 - 15) + 10), lerp = (a, b, t) => a + t * (b - a);
+  const grad = (h, x, y, z) => { h &= 15; const u = h < 8 ? x : y, v = h < 4 ? y : h === 12 || h === 14 ? x : z;
+    return ((h & 1) ? -u : u) + ((h & 2) ? -v : v); };
+  return (x, y, z) => {
+    const X = Math.floor(x) & 255, Y = Math.floor(y) & 255, Z = Math.floor(z) & 255;
+    x -= Math.floor(x); y -= Math.floor(y); z -= Math.floor(z);
+    const u = fade(x), v = fade(y), w = fade(z);
+    const A = p[X] + Y, AA = p[A] + Z, AB = p[A + 1] + Z, B = p[X + 1] + Y, BA = p[B] + Z, BB = p[B + 1] + Z;
+    return lerp(lerp(lerp(grad(p[AA], x, y, z), grad(p[BA], x - 1, y, z), u),
+                     lerp(grad(p[AB], x, y - 1, z), grad(p[BB], x - 1, y - 1, z), u), v),
+                lerp(lerp(grad(p[AA + 1], x, y, z - 1), grad(p[BA + 1], x - 1, y, z - 1), u),
+                     lerp(grad(p[AB + 1], x, y - 1, z - 1), grad(p[BB + 1], x - 1, y - 1, z - 1), u), v), w);
+  };
+}
+
+// Polvo: motas dentro de la esfera (más densas cerca del cerebro) y algunas fuera. Coordenadas en px de referencia.
+function buildDust() {
+  const rng = mulberry32(77), P = [], B = [], S = [], SEED = [];
+  for (let i = 0; i < qn('ndust', 163); i++) {
+    const a = rng() * TAU, inside = rng() < 0.85, r = inside ? SPHERE.r * Math.sqrt(rng()) * (0.35 + 0.65 * rng()) : SPHERE.r * (1 + 0.25 * rng());
+    P.push(SPHERE.x + Math.cos(a) * r * (inside ? 1 : 1.2), SPHERE.y + Math.sin(a) * r, 0);
+    B.push(0.25 + 0.75 * rng() ** 1.6); S.push(2.2 + rng() * 2.0); SEED.push(rng(), rng(), rng(), 1 + Math.floor(rng() * 2));
+  }
+  return { pos: new Float32Array(P), bright: new Float32Array(B), size: new Float32Array(S), seed: new Float32Array(SEED) };
+}
+
+// ---------- WebGL ----------
+const canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, preserveDrawingBuffer: true });
+renderer.setPixelRatio(Q.has('play') ? Math.min(2, devicePixelRatio) : 1);
+const scene = new THREE.Scene();          // partículas (se dibujan en un render target)
+const comp = new THREE.Scene();           // composición final: fondo + partículas suavizadas
+const orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, depthBuffer: true });
+const FOV = 22, CAM_D = 6;
+const camera = new THREE.PerspectiveCamera(FOV, REF.w / REF.h, 0.1, 50);
+camera.position.set(0, 0, CAM_D);
+const WPP = (2 * CAM_D * Math.tan((FOV / 2) * Math.PI / 180)) / REF.h;   // unidades de mundo por px de referencia (en z=0)
+// uScale: px de pantalla por px de referencia; uOrig: dónde cae el origen de la referencia en pantalla
+const U = { uT: { value: 0 }, uTr: { value: 0 }, uScale: { value: 1 }, uOrig: { value: new THREE.Vector2() }, uRes: { value: new THREE.Vector2() } };
+const v3 = (c) => new THREE.Vector3(c[0] / 255, c[1] / 255, c[2] / 255);
+
+const backdrop = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
+  uniforms: { ...U, uBg: { value: v3(COL.bg) }, uRim: { value: RIM.map((x) => x / 255) },
+    uSph: { value: new THREE.Vector3(SPHERE.x, SPHERE.y, SPHERE.r) }, uBr: { value: new THREE.Vector4(BRAIN.x, BRAIN.y, BRAIN.ax, BRAIN.ay) },
+    uK: { value: new THREE.Vector4(qn('lift', 13), qn('haze', 30), qn('hazek', 5.0), qn('rimk', 1.15)) },
+    uPart: { value: rt.texture }, uSoft: { value: new THREE.Vector3(qn('blur', 0.8), qn('sharp', 0.5), qn('knee', 0.6)) } },
+  vertexShader: 'void main(){ gl_Position = vec4(position.xy, 0.0, 1.0); }',
+  fragmentShader: `
+    uniform vec2 uOrig, uRes; uniform float uScale, uT, uRim[120]; uniform vec3 uBg, uSph, uSoft; uniform vec4 uBr, uK; uniform sampler2D uPart;
+    float hash(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+    void main(){
+      vec2 fc = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);          // y hacia abajo, como la referencia
+      vec2 p = (fc - uOrig) / uScale;                                     // px de referencia
+      vec3 c = uBg * 255.0;
+      vec2 v = p - uSph.xy; float d = length(v);
+      // interior de la esfera: leve elevación del azul (medido: b 35 -> ~48)
+      float inside = smoothstep(uSph.z + 14.0, uSph.z - 30.0, d);
+      c += vec3(1.0, 0.3, uK.x) * inside;
+      // bruma alrededor del cerebro (perfil radial medido)
+      float e = length((p - uBr.xy) / uBr.zw);
+      float hz = e < 1.0 ? 1.0 : exp(-uK.z * (e - 1.0));
+      c += vec3(0.3, 0.22, 1.0) * uK.y * hz * (0.97 + 0.03 * cos(6.2831853 * uT));
+      // borde: brillo por ángulo medido (120 muestras), línea fina
+      float ang = atan(v.y, v.x); if (ang < 0.0) ang += 6.2831853;
+      float fi = ang / 6.2831853 * 120.0; int i0 = int(floor(fi)); float fr = fi - floor(fi);
+      float r0 = 0.0, r1 = 0.0;
+      for (int k = 0; k < 120; k++) { if (k == i0) r0 = uRim[k]; if (k == int(mod(float(i0 + 1), 120.0))) r1 = uRim[k]; }
+      float rimA = mix(r0, r1, fr) * 255.0;
+      c += vec3(0.5, 0.5, 1.0) * rimA * uK.w * exp(-pow((d - uSph.z) / 1.5, 2.0));
+      c += (hash(gl_FragCoord.xy) - 0.5);                                 // dither
+      // partículas: desenfoque gaussiano leve (9x9, sigma en px de referencia) + compresión suave de picos
+      vec2 uv = gl_FragCoord.xy / uRes; float sg = uSoft.x * uScale; vec3 acc = vec3(0.0); float wsum = 0.0;
+      for (int j = -3; j <= 3; j++) for (int i = -3; i <= 3; i++) {
+        float w = exp(-float(i * i + j * j) / (2.0 * sg * sg)); acc += texture2D(uPart, uv + vec2(float(i), float(j)) / uRes).rgb * w; wsum += w; }
+      vec3 pr = mix(acc / wsum, texture2D(uPart, uv).rgb, uSoft.y);
+      pr = pr / (1.0 + pr / uSoft.z);                                     // rodilla: evita bordes quemados
+      c += pr * 255.0;
+      gl_FragColor = vec4(c / 255.0, 1.0);
+    }`,
+  depthTest: false, depthWrite: false,
+}));
+backdrop.frustumCulled = false; backdrop.renderOrder = -1;
+comp.add(backdrop);
+
+const PATHS = [];   // curvas cuadráticas [A, C, B] por donde viajan las neuronas (fibras, conexiones, hebras)
+// ---------- Cerebro anatómico (forma precalculada por gen-brain.mjs a partir de brain.js) ----------
+// kind: 1 relleno · 2 líneas de circunvoluciones · 3 motas · 4 estrías del cerebelo · 5 nube suelta alrededor de la corteza
+const brain = (() => {
+  const dv = new DataView(BRAIN_BIN), n0 = dv.getUint32(0, true), S = dv.getFloat32(4, true), rng = mulberry32(9001);
+  const CEN = [0, 1, 2].map((k) => dv.getFloat32(8 + k * 4, true));
+  const P = [], Nn = [], K = [], B = [], R = [], L = [], ST = [], GL = [];
+  const add = (p, nr, k, b, lift) => { P.push(...p); Nn.push(...nr); K.push(k); B.push(b); R.push(rng(), rng(), rng(), rng()); L.push(lift); };
+  for (let i = 0; i < n0; i++) {
+    const o = 20 + i * 12, p = [0, 1, 2].map((k) => dv.getInt16(o + k * 2, true) / 32767 * S), nr = [0, 1, 2].map((k) => dv.getInt8(o + 6 + k) / 127);
+    const k = dv.getUint8(o + 9), b = dv.getUint8(o + 10) / 255;
+    const keep = k === 1 ? qn('keepf', 0.03) : k === 2 ? qn('keepl', 0.045) : k === 4 ? qn('keepc', 0.04) : k === 3 ? qn('keeps', 0.02) : 1;
+    if (k === 6) { ST.push(p, nr, b); continue; }
+    if (k === 2) GL.push(p, nr);
+    if (rng() < keep) add(p, nr, k, b, 0);
+    // nube: copias desprendidas de la superficie (más lejos cuanto más raras)
+    if ((k === 1 || k === 2) && rng() < qn('cloud', 0.0025)) add(p, nr, 5, 0.5 + 0.5 * rng(), 0.015 + 0.11 * rng() ** 2.2);
+  }
+  const strands = (() => { const sp = [], sn = [], sk = [], sb = [], sr = [], sl = []; for (let i = 0; i < ST.length; i += 3) { sp.push(...ST[i]); sn.push(...ST[i + 1]); sk.push(6); sb.push(ST[i + 2]); sr.push(rng(), rng(), rng(), rng()); sl.push(0); }
+    return { CEN, GL, pos: new Float32Array(sp), nor: new Float32Array(sn), kind: new Float32Array(sk), bright: new Float32Array(sb), rnd: new Float32Array(sr), lift: new Float32Array(sl) }; })();
+  return { pos: new Float32Array(P), nor: new Float32Array(Nn), kind: new Float32Array(K), bright: new Float32Array(B), rnd: new Float32Array(R), lift: new Float32Array(L), strands };
+})();
+const bGeo = new THREE.BufferGeometry();
+bGeo.setAttribute('position', new THREE.BufferAttribute(brain.pos, 3));
+bGeo.setAttribute('aN', new THREE.BufferAttribute(brain.nor, 3));
+bGeo.setAttribute('aK', new THREE.BufferAttribute(brain.kind, 1));
+bGeo.setAttribute('aB', new THREE.BufferAttribute(brain.bright, 1));
+bGeo.setAttribute('aR', new THREE.BufferAttribute(brain.rnd, 4));
+bGeo.setAttribute('aL', new THREE.BufferAttribute(brain.lift, 1));
+const brainMat = new THREE.ShaderMaterial({
+  uniforms: { ...U,
+    uGain: { value: new THREE.Vector4(qn('gfill', 0.09), qn('gline', 0.75), qn('gspark', 0.5), qn('gcer', 0.17)) },
+    uCloud: { value: qn('gcloud', 0.16) }, uStrand: { value: qn('gstrand', 0.26) }, uNeuron: { value: qn('neurons', 0) }, uInterior: { value: qn('ginterior', 0.32) }, uNeuronIn: { value: qn('neuronsin', 0) }, uDepth: { value: new THREE.Vector2(qn('depthb', 0.5), qn('depthd', 0.4)) }, uWall: { value: new THREE.Vector4(brain.strands.CEN[0], brain.strands.CEN[1], brain.strands.CEN[2], qn('fy', CAVITY_APEX[1])) },
+    uVis: { value: new THREE.Vector3(qn('back', 0.06), qn('rim', 0.9), qn('rimpow', 2.5)) },
+    uFlow: { value: new THREE.Vector4(qn('wave', 0.9), qn('fire', 3.2), qn('drift', 1), qn('base', 0.4)) } },
+  vertexShader: `
+    uniform float uT, uScale, uCloud, uStrand, uNeuron, uInterior, uNeuronIn; uniform vec4 uGain, uFlow, uWall; uniform vec2 uDepth; uniform vec3 uVis;
+    attribute vec3 aN; attribute float aK, aB, aL; attribute vec4 aR; varying float vI; varying float vK; varying float vF;
+    const float TAU = 6.2831853;
+    void main(){
+      float a = TAU * uT;
+      // dispersión: cuánto se separa cada punto de la superficie según su tipo
+      float lift = aK < 1.5 ? (aR.x - 0.35) * 0.04 : aK < 2.5 ? (aR.x - 0.5) * 0.008 : aK < 3.5 ? aR.x * 0.05 : aK < 4.5 ? (aR.x - 0.5) * 0.01 : aK < 6.5 ? aL : 0.0;
+      // movimiento: órbita pequeña en el plano tangente + respiración en la normal (frecuencias enteras => loop exacto)
+      vec3 t1 = normalize(cross(aN, normalize(vec3(0.3, 1.0, 0.2)))), t2 = cross(aN, t1);
+      float k1 = 1.0 + floor(aR.y * 2.0), ph = aR.z * TAU;            // órbitas más lentas (1-2 por ciclo)
+      float amp = (aK < 1.5 ? 0.024 : aK < 2.5 ? 0.007 : aK < 3.5 ? 0.024 : aK < 5.5 ? 0.05 : aK < 6.5 ? 0.005 : 0.022) * uFlow.z;
+      vec3 p = position + aN * (lift + 0.012 * pow(max(0.0, sin(a * (1.0 + floor(aR.w * 2.0)) + (0.5 + 0.5 * sin(dot(position, vec3(13.0, 8.4, 10.6))) * cos(dot(position, vec3(-7.6, 12.1, 5.7)))) * 0.85 * TAU + aR.y * 0.15 * TAU)), 6.0) * step(1.0 - uNeuron, aR.x) * step(aK, 4.5))
+             + amp * (cos(a * k1 + ph) * t1 + sin(a * k1 + ph) * t2)
+             + aN * amp * 0.6 * sin(a * (k1 + 1.0) + aR.w * TAU);
+      vec4 mv = modelViewMatrix * vec4(p, 1.0);
+      gl_Position = projectionMatrix * mv;
+      // degradado de profundidad: adelante frondoso, atrás (donde queda el hueco) ralo => se lee el 3D
+      float front = smoothstep(-0.85, 0.85, mv.z + 6.0);
+      float backL = smoothstep(0.08, 0.42, position.x + uWall.x);       // lóbulo trasero (alargado)
+      front = max(front, ${qn('backlight', 0.9).toFixed(3)} * backL);
+      if (aK < 4.5 && aK != 3.0 && aR.z > mix(uDepth.y, 1.0, front)) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); gl_PointSize = 0.0; return; }
+      float dep = mix(uDepth.x, 1.2, front);
+      vec3 mpL = position + uWall.xyz;
+      float lips = exp(-(mpL.z * mpL.z) / (0.035 * 0.035)) * smoothstep(0.02, 0.1, mpL.y) * (1.0 - smoothstep(0.3, 0.42, mpL.y));
+      dep *= 1.0 + ${qn('lipglow', 0).toFixed(3)} * lips;
+      float seamM = exp(-(mpL.z * mpL.z) / (0.06 * 0.06)) * smoothstep(-0.02, 0.06, mpL.y);
+      if (aK < 2.5) dep *= 1.0 - ${qn('seamdim', 0.45).toFixed(3)} * exp(-(mpL.z * mpL.z) / (0.018 * 0.018)) * smoothstep(-0.02, 0.06, mpL.y);   // franja de la unión sin rayas de puntos
+      vec3 nv = normalize(normalMatrix * aN), vd = normalize(-mv.xyz);
+      float ndv = dot(nv, vd);
+      float vis = aK > 6.5 ? 0.85 : aK > 5.5 ? 1.0 : aK > 4.5 ? mix(0.35, 1.0, smoothstep(-0.3, 0.3, ndv)) : mix(uVis.x, 1.0, smoothstep(-0.12, 0.3, ndv));
+      { vec3 mpS = position + uWall.xyz; float sM = exp(-(mpS.z * mpS.z) / (0.06 * 0.06)) * smoothstep(-0.02, 0.06, mpS.y);
+        if (aK < 2.5) vis = max(vis, 0.85 * sM); }                        // junto a la unión la superficie mira de lado: no es cara trasera
+      float rim = aK > 5.5 ? 0.0 : pow(1.0 - abs(ndv), uVis.z) * uVis.y;
+      // paredes del hueco (ranura entre hemisferios, debajo del pellizco): se ven de canto como una raya => se atenúan
+      vec3 mp = position + uWall.xyz;
+      float wall = smoothstep(0.6, 0.85, abs(aN.z)) * (1.0 - smoothstep(0.06, 0.11, abs(mp.z))) * (1.0 - smoothstep(uWall.w - 0.04, uWall.w + 0.02, mp.y));
+      vis *= 1.0 - ${qn('walldim', 0.3).toFixed(3)} * wall; rim *= 1.0 - 0.5 * wall;
+      // energía: ondas que recorren el cerebro en tres direcciones (fase entera por loop)
+      float w1 = pow(0.5 + 0.5 * cos(TAU * (dot(position, vec3(1.0, 0.25, 0.1)) * 1.6 - 1.0 * uT)), 10.0);
+      float w2 = pow(0.5 + 0.5 * cos(TAU * (dot(position, vec3(-0.2, 1.0, 0.35)) * 2.0 - 1.0 * uT)), 10.0);
+      float w3 = pow(0.5 + 0.5 * cos(TAU * (length(position - vec3(-0.1, 0.05, 0.0)) * 2.4 - 2.0 * uT)), 12.0);
+      float wave = max(w1, max(w2, w3));
+      // neuronas: destellos breves, cada punto 2-5 veces por loop; sólo una parte de los puntos dispara fuerte
+      // disparo en grupos: la fase depende de la posición (vecinos disparan juntos y el grupo se propaga), 1-2 veces por ciclo
+      float cluster = 0.5 + 0.5 * sin(dot(position, vec3(13.0, 8.4, 10.6))) * cos(dot(position, vec3(-7.6, 12.1, 5.7)));
+      float kf = 1.0 + floor(aR.w * 2.0);
+      float neuron = aK > 6.5 ? step(1.0 - uNeuronIn, aR.x) : aK > 5.5 ? 0.0 : aK > 4.5 ? step(0.9, aR.x) : step(1.0 - uNeuron, aR.x);
+      float spike = pow(max(0.0, sin(a * kf + (cluster * 0.85 + aR.y * 0.15) * TAU)), 9.0) * neuron;
+      float g = aK < 1.5 ? uGain.x : aK < 2.5 ? uGain.y : aK < 3.5 ? uGain.z : aK < 4.5 ? uGain.w : aK < 5.5 ? uCloud : aK < 6.5 ? uStrand : uInterior;
+      float energy = uFlow.w + uFlow.x * wave + uFlow.y * spike;
+      // sombreado por pendiente: los costados de cada giro brillan más que su cresta => cada circunvolución se lee como un bulto
+      float slope = aK < 2.5 ? mix(${qn('slopelo', 0.45).toFixed(3)}, 1.0 + ${qn('slopehi', 0.9).toFixed(3)}, pow(1.0 - abs(ndv), 1.3)) : 1.0;
+      vI = aB * g * vis * (1.0 + rim) * slope * energy * mix(1.0, 2.6, neuron) * dep; vK = aK; vF = clamp(spike + 0.5 * wave, 0.0, 1.0);
+      float sz = aK < 1.5 ? 2.4 : aK < 2.5 ? 1.8 : aK < 3.5 ? 2.4 : aK < 4.5 ? 1.9 : aK < 5.5 ? 2.0 + 1.6 * aR.z : aK < 6.5 ? 1.9 : 2.1 + 1.2 * aR.z;
+      gl_PointSize = sz * mix(0.95, 1.15, neuron) * (1.0 + 0.35 * spike) * mix(0.85, 1.15, front) * uScale;
+    }`,
+  fragmentShader: `
+    varying float vI; varying float vK; varying float vF;
+    void main(){
+      float r = length(gl_PointCoord - 0.5) * 2.0; if (r > 1.0) discard;
+      float a = exp(-r * r * 3.5);
+      vec3 col = vK < 1.5 ? vec3(0.5, 0.45, 1.0) : vK < 2.5 ? vec3(0.78, 0.74, 1.0) : vK < 3.5 ? vec3(0.82, 0.8, 1.0) : vK < 4.5 ? vec3(0.72, 0.7, 1.0) : vK < 5.5 ? vec3(0.62, 0.6, 1.0) : vK < 6.5 ? vec3(0.7, 0.68, 1.0) : vec3(0.68, 0.66, 1.0);
+      col = mix(col, vec3(0.95, 0.94, 1.0), vF * 0.7);                 // al disparar, más blanco
+      gl_FragColor = vec4(col * a * vI, 1.0);
+    }`,
+  transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending,
+});
+const brainPts = new THREE.Points(bGeo, brainMat);
+brainPts.frustumCulled = false; brainPts.renderOrder = 1;
+// Oclusión: primer paso que sólo escribe profundidad con la superficie del cerebro (puntos grandes, un poco hacia adentro).
+// Así lo que queda detrás de la cara visible (el otro hemisferio, el interior de la cisura) no se transparenta.
+const occMat = new THREE.ShaderMaterial({
+  uniforms: { ...U, uOcc: { value: new THREE.Vector2(qn('occsize', 4.5), qn('occin', 0.07)) }, uOcc2: { value: qn('occmid', 0.06) } },
+  vertexShader: `
+    uniform float uScale; uniform vec2 uOcc; uniform float uOcc2; attribute vec3 aN; attribute float aK;
+    void main(){
+      // sólo la superficie (relleno y líneas), y no en la cisura central: ahí las paredes de los hemisferios están pegadas
+      // y los discos de oclusión dejaban "burbujas" oscuras sobre la franja central
+      if (aK > 2.5 || abs(position.z) < uOcc2) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); gl_PointSize = 0.0; return; }
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position - aN * uOcc.y, 1.0);
+      gl_PointSize = uOcc.x * uScale;
+    }`,
+  fragmentShader: 'void main(){ if (length(gl_PointCoord - 0.5) > 0.5) discard; gl_FragColor = vec4(0.0); }',
+  colorWrite: false, depthWrite: true, depthTest: true,
+});
+const occPts = new THREE.Points(bGeo, occMat);
+occPts.frustumCulled = false; occPts.renderOrder = 0;
+// pivot (posición) → spin (giro vertical alrededor del eje horizontal de pantalla) → view (vista lateral con leve perspectiva) → base
+const pivot = new THREE.Group(), user = new THREE.Group(), spin = new THREE.Group(), view = new THREE.Group(), base = new THREE.Group();
+base.rotation.set(qn('bx', 0), 0, qn('bz', 0));
+base.scale.setScalar(qn('bscale', !POSE_LAT ? 2.0 : 1.72));   // lateral: el cerebro es más largo, se ajusta para quedar dentro de la esfera
+const sGeo = new THREE.BufferGeometry();
+for (const [name, arr, n] of [['position', brain.strands.pos, 3], ['aN', brain.strands.nor, 3], ['aK', brain.strands.kind, 1], ['aB', brain.strands.bright, 1], ['aR', brain.strands.rnd, 4], ['aL', brain.strands.lift, 1]]) sGeo.setAttribute(name, new THREE.BufferAttribute(arr, n));
+const strandMat = brainMat.clone(); strandMat.uniforms = brainMat.uniforms; strandMat.depthTest = false;
+const strandPts = new THREE.Points(sGeo, strandMat); strandPts.frustumCulled = false; strandPts.renderOrder = 1;
+if (qn('occ', 0)) base.add(occPts);   // oclusión desactivada por defecto (?occ=1 para probarla)
+base.add(brainPts); base.add(strandPts); base.add(buildStrandLines()); if (qn('franja', 0)) base.add(buildMidline()); if (qn('union', 0)) base.add(buildUnionBranches()); if (qn('tree', 0)) base.add(buildTreeBranches()); base.add(buildGyriStrokes()); if (qn('lobetree', 1)) base.add(buildLobeTree()); if (qn('lobelines', 0)) base.add(buildLobeLines()); { const net = buildInterior(); base.add(net.points); base.add(net.lines); } base.add(buildTravelers()); view.add(base); spin.add(view); user.add(spin); pivot.add(user); scene.add(pivot);
+pivot.position.set((BRAIN.x - REF.w / 2) * WPP, -(BRAIN.y - REF.h / 2) * WPP, 0);
+// eje del modelo → pantalla: frente (-x) hacia la cámara, arriba (+y) hacia la derecha (cara inferior y pellizco a la izquierda), hemisferios (±z) arriba/abajo
+// pose inicial: de frente, rotado 90° (por defecto) o ?pose=lateral (frontal a la izquierda, occipital a la derecha)
+view.quaternion.setFromRotationMatrix(!POSE_LAT ? new THREE.Matrix4().makeBasis(new THREE.Vector3(0, 0, -1), new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, -1, 0)) : new THREE.Matrix4())
+  .premultiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(qn('tilt', 0), qn('yaw3q', !POSE_LAT ? 0.3 : 0), 0)));   // leve perspectiva para que se lea el 3D   // frente a la derecha, parte de atrás a la izquierda          // un poco desde arriba y de 3/4 para que se lea el volumen
+
+function lineMaterial(gain) {
+  return new THREE.ShaderMaterial({
+    uniforms: { ...U, uG: { value: gain } },
+    vertexShader: `
+      uniform float uT, uG; attribute float aT, aS; varying float vI;
+      const float TAU = 6.2831853;
+      void main(){
+        float a = TAU * uT;
+        // vaivén suave de la hebra (más en la punta) y luz que fluye hacia el centro
+        vec3 p = position + aT * 0.012 * vec3(sin(a + aS * TAU), cos(a * 2.0 + aS * 9.0), sin(a + aS * 5.0));
+        float flow = pow(0.5 + 0.5 * cos(TAU * (aT * 1.4 + uT * 2.0 + aS)), 3.0);
+        vI = uG * (0.3 + 0.7 * (1.0 - aT)) * (0.55 + 0.9 * flow) * smoothstep(0.0, 0.08, aT) * (1.0 - smoothstep(0.85, 1.0, aT));
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        gl_Position = projectionMatrix * mv;
+        float front = smoothstep(-0.85, 0.85, mv.z + 6.0);
+        vI *= mix(0.45, 1.15, front);
+      }`,
+    fragmentShader: 'varying float vI; void main(){ gl_FragColor = vec4(vec3(0.62, 0.6, 1.0) * vI, 1.0); }',
+    transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending,
+  });
+}
+
+// ---------- Membrana central: líneas finas en el plano que separa los hemisferios, de borde a borde y un poco más allá ----------
+// Vista de frente se lee como la franja luminosa que cruza el cerebro y sale por ambos lados (muescas de la unión);
+// al girar se convierte en un velo tenue.
+// ---------- Líneas de sombra de los lóbulos: siguen la superficie, así marcan la separación desde cualquier ángulo ----------
+function buildLobeLines() {
+  const rng = mulberry32(919), CEN = brain.strands.CEN, curves = [];
+  // a) contorno completo de la unión de los hemisferios: rayos en el plano medial desde el centro hasta salir del cerebro
+  const loop = [];
+  for (let k = 0; k <= 180; k++) {
+    const ang = (k / 180) * Math.PI * 2, dx = Math.cos(ang), dy = Math.sin(ang);
+    let r = 0.05, last = null;
+    for (; r < 0.7; r += 0.004) { if (sdf(dx * r, 0.03 + dy * r, 0.035) < 0) last = r; else if (last !== null) break; }
+    const py = 0.03 + dy * ((last || 0) - 0.006);
+    // sólo la mitad superior (del pellizco hacia la cima): la cara inferior queda libre para el hueco y el abanico
+    loop.push(last === null || py < qn('fy', CAVITY_APEX[1]) - 0.01 ? null : [dx * (last - 0.006), py]);
+  }
+  // se corta donde está el hueco inferior (sin superficie) => varios tramos
+  let seg = [];
+  for (const p of loop) { if (p) seg.push(p); else { if (seg.length > 6) curves.push({ pts: seg.map(([x, y]) => [x, y, 0]), g: 1 }); seg = []; } }
+  if (seg.length > 6) curves.push({ pts: seg.map(([x, y]) => [x, y, 0]), g: 1 });
+  // c) inicio de la separación en el frente: por la línea media de la superficie frontal, desde el pellizco hacia arriba (más marcada)
+  const front = [];
+  for (let y = qn('fy', CAVITY_APEX[1]) - 0.02; y <= qn('frontTop', 0.3); y += 0.006) {
+    for (let x = -0.7; x < 0.3; x += 0.003) if (sdf(x, y, 0.035) < 0) { front.push([x + 0.006, y, 0]); break; }
+  }
+  if (front.length > 6) curves.push({ pts: front, g: qn('gfront', 0.35) });
+  // b) cisura de Silvio en cada hemisferio: del polo temporal subiendo hacia atrás, proyectada a la cara lateral
+  for (const side of [-1, 1]) {
+    const pts = [];
+    for (let i = 0; i <= 40; i++) {
+      const u = i / 40, x = -0.3 + 0.5 * u, y = -0.1 + 0.13 * u + 0.03 * Math.sin(u * 3);
+      let zs = null; for (let z = 0.5; z > 0; z -= 0.004) if (sdf(x, y, z) < 0) { zs = z - 0.006; break; }
+      if (zs !== null) pts.push([x, y, side * zs]);
+    }
+    if (pts.length > 6) curves.push({ pts, g: 0.6 });
+  }
+  const pos = [], aT = [], aS = [], aG = [], PER = qn('perlobe', 8);
+  for (const c of curves) for (let b = 0; b < PER; b++) {
+    const j = [(rng() - 0.5) * 0.01, (rng() - 0.5) * 0.012, (rng() - 0.5) * 0.012], s2 = rng();
+    const P = (i) => { const q = c.pts[i]; return [q[0] + j[0] - CEN[0], q[1] + j[1] - CEN[1], q[2] + j[2] - CEN[2]]; };
+    for (let i = 0; i < c.pts.length - 1; i++) { const u0 = i / (c.pts.length - 1), u1 = (i + 1) / (c.pts.length - 1); pos.push(...P(i), ...P(i + 1)); aT.push(u0, u1); aS.push(s2, s2); aG.push(c.g, c.g); }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+  g.setAttribute('aT', new THREE.BufferAttribute(new Float32Array(aT), 1));
+  g.setAttribute('aS', new THREE.BufferAttribute(new Float32Array(aS), 1));
+  g.setAttribute('aG', new THREE.BufferAttribute(new Float32Array(aG), 1));
+  const m = lineMaterial(qn('globe', 0.02));
+  m.vertexShader = m.vertexShader.replace('attribute float aT, aS;', 'attribute float aT, aS, aG;')
+    .replace('vI = uG * (0.3 + 0.7 * (1.0 - aT))', 'vI = uG * aG * (0.9 + 0.0 * aT)')
+    .replace('* smoothstep(0.0, 0.08, aT) * (1.0 - smoothstep(0.85, 1.0, aT))', '* smoothstep(0.0, 0.04, aT) * (1.0 - smoothstep(0.96, 1.0, aT))');
+  const lines = new THREE.LineSegments(g, m); lines.frustumCulled = false; lines.renderOrder = 1;
+  return lines;
+}
+
+// ---------- Volumen interior: neuronas dentro del cerebro + fibras que se hunden desde la corteza + conexiones ----------
+function buildInterior() {
+  const rng = mulberry32(5150), { CEN } = brain.strands;
+  const toModel = (p) => [p[0] + CEN[0], p[1] + CEN[1], p[2] + CEN[2]], toScene = (m) => [m[0] - CEN[0], m[1] - CEN[1], m[2] - CEN[2]];
+  // a) neuronas interiores: dentro de la forma (respeta el hueco), más densas cerca de la corteza
+  const NI = qn('ninterior', 4200), pts = [];
+  for (let tries = 0; pts.length < NI && tries < NI * 40; tries++) {
+    const m = [-0.56 + 1.12 * rng(), -0.42 + 0.84 * rng(), -0.45 + 0.9 * rng()], d = sdf(...m);
+    if (d > -0.02) continue;
+    if (rng() > Math.exp(d / 0.16)) continue;                             // d < 0: más probable cerca de la superficie
+    pts.push(m);
+  }
+  const P = [], N = [], K = [], B = [], R = [], L = [];
+  const SHOW = qn('interiorshow', 0.5);
+  for (let ii = 0; ii < pts.length; ii++) { const m = pts[ii]; if ((ii * 0.6180339887) % 1 >= SHOW) continue; const q = toScene(m), l = Math.hypot(...q) || 1; P.push(...q); N.push(q[0] / l, q[1] / l, q[2] / l); K.push(7); B.push(0.5 + 0.5 * rng()); R.push(rng(), rng(), rng(), rng()); L.push(0); }
+  const g = new THREE.BufferGeometry();
+  for (const [name, arr, n] of [['position', P, 3], ['aN', N, 3], ['aK', K, 1], ['aB', B, 1], ['aR', R, 4], ['aL', L, 1]]) g.setAttribute(name, new THREE.BufferAttribute(new Float32Array(arr), n));
+  const points = new THREE.Points(g, brainMat); points.frustumCulled = false; points.renderOrder = 1;
+
+  // b) fibras: desde puntos de la corteza hacia adentro (contra la normal), con leve curva; c) conexiones entre neuronas cercanas
+  const pos = [], aT = [], aS = [], SEG = 14;
+  const curve = (A, C, Bp, s2) => { PATHS.push([A, C, Bp]); for (let j = 0; j < SEG; j++) { const P2 = (t) => [0, 1, 2].map((k) => (1 - t) * (1 - t) * A[k] + 2 * (1 - t) * t * C[k] + t * t * Bp[k]); pos.push(...P2(j / SEG), ...P2((j + 1) / SEG)); aT.push(j / SEG, (j + 1) / SEG); aS.push(s2, s2); } };
+  const src = brain.strands.GL;
+  for (let f = 0, tries = 0; f < qn('nfibers', 364) && tries < 20000; tries++) {
+    const i = 2 * Math.floor(rng() * (src.length / 2)), p = src[i], n = src[i + 1], len = 0.08 + 0.17 * rng();
+    const endM = toModel(p.map((v, k) => v - n[k] * len));
+    if (sdf(...endM) > -0.01) continue;                                   // la fibra debe quedar dentro (no cruza el hueco)
+    const end = toScene(endM), ctrl = p.map((v, k) => v - n[k] * len * 0.5 + (rng() - 0.5) * 0.05);
+    curve(p, ctrl, end, rng()); f++;
+  }
+  for (let c = 0, tries = 0; c < qn('nlinks', 490) && tries < 40000; tries++) {
+    const a = pts[Math.floor(rng() * pts.length)], b = pts[Math.floor(rng() * pts.length)], dl = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+    if (dl < 0.04 || dl > 0.14) continue;
+    const mid = a.map((v, k) => (v + b[k]) / 2 + (rng() - 0.5) * 0.03);
+    if (sdf(...mid) > -0.01) continue;
+    curve(toScene(a), toScene(mid), toScene(b), rng()); c++;
+  }
+  const lg = new THREE.BufferGeometry();
+  lg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+  lg.setAttribute('aT', new THREE.BufferAttribute(new Float32Array(aT), 1));
+  lg.setAttribute('aS', new THREE.BufferAttribute(new Float32Array(aS), 1));
+  const lm = lineMaterial(qn('gfiber', 0.13));
+  const lines = new THREE.LineSegments(lg, lm); lines.frustumCulled = false; lines.renderOrder = 1;
+  window.stats = { ...(window.stats || {}), interior: pts.length, fibers: pos.length / 6 / SEG };
+  return { points, lines };
+}
+
+// ---------- Ramificación de la unión: rama irregular en el fondo del canal + ramas que suben por los labios ----------
+// ---------- Árbol del fondo: troncos que nacen en la base trasera y suben al hueco, bifurcándose ----------
+function buildTreeBranches() {
+  const rng = mulberry32(4242), CEN = brain.strands.CEN, GL = brain.strands.GL;
+  const F = [qn('fx', CAVITY_APEX[0]), qn('fy', CAVITY_APEX[1]), 0];                           // fondo del hueco (modelo)
+  const toS = (m) => [m[0] - CEN[0], m[1] - CEN[1], m[2] - CEN[2]];
+  const pos = [], aT = [], aS = [];
+  const bez = (A, C, B, s2, t0 = 0, t1 = 1) => { const N = 22; for (let j = 0; j < N; j++) { const P = (t) => [0, 1, 2].map((k) => (1 - t) * (1 - t) * A[k] + 2 * (1 - t) * t * C[k] + t * t * B[k]);
+    const u0 = j / N, u1 = (j + 1) / N; pos.push(...toS(P(u0)), ...toS(P(u1))); aT.push(t0 + (t1 - t0) * u0, t0 + (t1 - t0) * u1); aS.push(s2, s2); } };
+  // raíces: superficie de la base trasera (abajo y hacia atrás), cerca del centro
+  const roots = [];
+  for (let i = 0; i < GL.length && roots.length < 400; i += 2) {
+    const m = GL[i].map((v, k) => v + CEN[k]);
+    if (m[1] < -0.16 && m[0] > -0.05 && Math.abs(m[2]) < 0.28) roots.push(m);
+  }
+  const NT = qn('ntrees', 14);
+  for (let t = 0; t < NT && roots.length; t++) {
+    const R = roots[Math.floor(rng() * roots.length)], s2 = rng();
+    // tronco: de la raíz al hueco, con leve curva
+    const C = [(R[0] + F[0]) / 2 + (rng() - 0.5) * 0.08, (R[1] + F[1]) / 2 - 0.03, (R[2] + F[2]) / 2 + (rng() - 0.5) * 0.06];
+    bez(R, C, F, s2);
+    // ramas: salen del tronco y se abren hacia la superficie vecina
+    const nb = 2 + Math.floor(rng() * 3);
+    for (let k = 0; k < nb; k++) {
+      const u = 0.25 + 0.5 * rng(), P0 = [0, 1, 2].map((q) => (1 - u) * (1 - u) * R[q] + 2 * (1 - u) * u * C[q] + u * u * F[q]);
+      const E = roots[Math.floor(rng() * roots.length)], Cb = P0.map((v, q) => (v + E[q]) / 2 + (rng() - 0.5) * 0.05);
+      bez(P0, Cb, E.map((v, q) => P0[q] + (v - P0[q]) * (0.45 + 0.35 * rng())), s2 + 0.1);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+  g.setAttribute('aT', new THREE.BufferAttribute(new Float32Array(aT), 1));
+  g.setAttribute('aS', new THREE.BufferAttribute(new Float32Array(aS), 1));
+  const m = lineMaterial(qn('gtree', 0.55));
+  m.vertexShader = m.vertexShader.replace('vI = uG * (0.3 + 0.7 * (1.0 - aT))', 'vI = uG * (0.55 + 0.45 * aT)');   // más brillante hacia el hueco
+  const lines = new THREE.LineSegments(g, m); lines.frustumCulled = false; lines.renderOrder = 1;
+  return lines;
+}
+
+// ---------- Estructura de líneas: velo de la cisura que converge en la cavidad + contorno de los lóbulos ----------
+// Como en la referencia (ref-a): la unión de los hemisferios se ilumina con un velo de fibras finas que corre por el
+// labio redondeado de cada lóbulo y converge en un nudo dentro del hueco del cerebelo (forma de moño); lejos del nudo
+// el velo se apaga y la cisura queda oscura. El contorno exterior de cada lóbulo sólo se dibuja donde es silueta.
+// La luz fluye desde el nudo hacia afuera (aD = distancia por la línea desde la cavidad).
+function buildLobeTree() {
+  const t0 = performance.now(), rng = mulberry32(6061), CEN = brain.strands.CEN;
+  const R = [qn('rootx', 0.26), qn('rooty', -0.06), 0];   // nudo: dentro de la cisura, justo sobre la cavidad del cerebelo
+  const curves = lobeOutlines();
+  const e = 0.003, nrm = (m) => { const g = [0, 1, 2].map((k) => { const a = [...m], b = [...m]; a[k] += e; b[k] -= e; return sdf(...a) - sdf(...b); }); const l = Math.hypot(...g) || 1; return g.map((v) => v / l); };
+  const proj = (m) => { for (let i = 0; i < 4; i++) { const d = sdf(...m), n = nrm(m); for (let k = 0; k < 3; k++) m[k] -= d * n[k]; } return m; };
+  const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  const ss = (a, b, v) => { const t = Math.min(1, Math.max(0, (v - a) / (b - a))); return t * t * (3 - 2 * t); };
+  const pos = [], nor = [], aD = [], aS = [], aW = [], aF = [];
+  const seg = (a, b, na, nb, da, db, wa, wb, s, f) => { pos.push(...a.map((v, k) => v - CEN[k]), ...b.map((v, k) => v - CEN[k])); nor.push(...na, ...nb); aD.push(da, db); aW.push(wa, wb); aS.push(s, s); aF.push(f, f); };
+  // ondulación suave a lo largo de la curva (fibras que se trenzan sin separarse)
+  const wob = () => { const ph = [rng(), rng(), rng(), rng()].map((v) => v * TAU), fr = [2 + rng() * 3, 5 + rng() * 5]; return (u) => [Math.sin(fr[0] * u * TAU + ph[0]) * 0.6 + Math.sin(fr[1] * u * TAU + ph[1]) * 0.4, Math.sin(fr[0] * u * TAU + ph[2]) * 0.6 + Math.sin(fr[1] * u * TAU + ph[3]) * 0.4]; };
+  const JIT = qn('lobejit', 0.007);
+  // traza una polilínea como fibras (offset en el plano tangente, perpendicular a la curva)
+  const fibers = (P, N, D, W, nFib, jit, f) => {
+    const n = P.length; if (n < 2) return;
+    for (let b = 0; b < nFib; b++) {
+      const w = wob(), s2 = rng(), wb = b === 0 ? 1 : 0.75;
+      const off = (i) => { const p = P[i], q = P[Math.min(n - 1, i + 1)], r = P[Math.max(0, i - 1)], nn = N[i], tg = q.map((v, k) => v - r[k]);
+        const bi = [nn[1] * tg[2] - nn[2] * tg[1], nn[2] * tg[0] - nn[0] * tg[2], nn[0] * tg[1] - nn[1] * tg[0]], bl = Math.hypot(...bi) || 1, o = w(i / n);
+        return p.map((v, k) => v + (bi[k] / bl) * o[0] * jit + nn[k] * o[1] * jit * 0.4); };
+      for (let i = 0; i < n - 1; i++) seg(off(i), off(i + 1), N[i], N[i + 1], D[i], D[i + 1], W[i] * wb, W[i + 1] * wb, s2, f);
+    }
+  };
+
+  // ruta pegada a la superficie: la curva de A a B (control C) se proyecta a la corteza, un poco hacia adentro, y se suaviza
+  const hug = (A, B, C, S) => {
+    let q = []; for (let j = 0; j <= S; j++) { const t = j / S; q.push([0, 1, 2].map((k) => (1 - t) * (1 - t) * A[k] + 2 * (1 - t) * t * C[k] + t * t * B[k])); }
+    q = q.map((m, j) => { const t = j / S, r = proj(m.slice()), nn = nrm(r), wgt = ss(0, 0.35, t); return m.map((v, k) => v + (r[k] - nn[k] * 0.01 - v) * wgt); });
+    for (let it = 0; it < 4; it++) q = q.map((m, j) => (j === 0 || j === S ? m : m.map((v, k) => (q[j - 1][k] + 2 * v + q[j + 1][k]) / 4)));
+    return q;
+  };
+  const fronts = curves.filter((q) => q.name === 'front');
+  // 1) LA UNIÓN: un solo haz por la cisura (costura del plano medio) que nace en el nudo, avanza por la base hacia el
+  //    frontal y sube por la unión de los lóbulos; brillante en el nudo, se apaga hacia la cima (como el hilo de la referencia)
+  { const c = curves.find((q) => q.name === 'seam'), n = c.pts.length;
+    let st = 0; c.pts.forEach((p, i) => { if (dist(p, R) < dist(c.pts[st], R)) st = i; });
+    const fwd = c.pts[(st + 4) % n][0] < c.pts[st][0] ? 1 : -1, LU = qn('unionlen', 1.35);
+    const P = [R.slice()], N = [nrm(c.pts[st])], D = [0]; let a = dist(R, c.pts[st]);
+    for (let k = 0; k < n && a < LU; k++) { const i = (st + fwd * k + n * 4) % n; if (k) a += dist(c.pts[i], c.pts[(st + fwd * (k - 1) + n * 4) % n]); P.push(c.pts[i]); N.push(nrm(c.pts[i])); D.push(a); }
+    const W = D.map((d) => qn('wunion', 1.1) * (0.25 + 0.75 * Math.exp(-d / qn('unionfade', 0.5))) * (1 - ss(LU * 0.75, LU, d)));
+    fibers(P, N, D, W, qn('unionfib', 4), JIT * 0.6, 5);
+  }
+  // 2) EL MOÑO: desde el nudo, fibras finas que se abren a cada lóbulo por la base y se funden en su contorno
+  //    (destinos repartidos por la mitad inferior del contorno exterior de cada hemisferio)
+  for (const c of fronts) {
+    const idx = c.pts.map((p, i) => [p, i]).filter(([p]) => p[1] < qn('bowtop', 0.15) && p[1] > -0.33).map(([, i]) => i);
+    const NB = qn('bow', 20);
+    for (let k = 0; k < NB && idx.length; k++) {
+      const i = idx[Math.floor(((k + 0.5 + (rng() - 0.5) * 0.6) / NB) * idx.length)], T = c.pts[i];
+      const mid = R.map((v, m) => (v + T[m]) / 2), C = [mid[0] - 0.04 * rng(), mid[1] - 0.06 - 0.06 * rng(), mid[2] * (0.6 + 0.3 * rng())];
+      const S = 40, H = hug(R, T, C, S), dl = dist(R, T);
+      const P = H, N = H.map((p) => nrm(p)), D = H.map((_, j) => (j / S) * dl * 1.1);
+      const W = H.map((_, j) => { const t = j / S; return qn('wbow', 1.8) * (0.35 + 0.65 * (1 - t)) * ss(0, 0.06, t) * (1 - ss(0.8, 1, t) * 0.6); });
+      fibers(P, N, D, W, 2, JIT * 0.7, 5);
+    }
+  }
+
+  // 2) CONTORNO EXTERIOR de cada lóbulo: sólo se ve donde es silueta (al girar se apaga, no queda como meridiano)
+  // 3) CISURAS de Silvio / central / parieto-occipital: sólo de cara.  4) COSTURA de la cisura: sólo de costado.
+  const twigSrc = [];
+  for (const c of curves.filter((q) => q.name !== 'veil')) {
+    const n = c.pts.length, N = c.pts.map(nrm), D = c.pts.map((p) => dist(p, R));
+    const isFront = c.name === 'front', isSeam = c.name === 'seam';
+    const cw = isFront ? qn('wfront', 1.3) : isSeam ? qn('wseam', 0.9) : qn('wsulc', 0.8);
+    const P = c.closed ? [...c.pts, c.pts[0]] : c.pts, NN = c.closed ? [...N, N[0]] : N, DD = c.closed ? [...D, D[0]] : D;
+    // los extremos de cada línea se desvanecen (sin cortes secos)
+    const W = P.map((_, i) => cw * (c.closed ? 1 : ss(0, 6, i) * ss(0, 6, P.length - 1 - i)));
+    fibers(P, isSeam ? P.map(() => [0, 0, 1]) : NN, DD, W, isSeam ? 3 : 4, JIT, isSeam ? 4 : isFront ? 1 : 2);
+    if (!isSeam) for (let i = 4; i < n - 4; i += 6) twigSrc.push({ p: c.pts[i], n: N[i], d: D[i], next: c.pts[i + 1] });
+  }
+  // ramas: brotan de los contornos y se hunden por la superficie hacia el interior del lóbulo, con sub-ramas
+  const twig = (p0, d0, dir, len, depth) => {
+    let p = p0.slice(), d = d0, prevN = nrm(p); const s2 = rng(), steps = Math.max(3, Math.round(len / 0.012));
+    for (let i = 0; i < steps; i++) {
+      const nn = nrm(p), dd = dir.map((v) => v + (rng() - 0.5) * 0.5), dn = dd[0] * nn[0] + dd[1] * nn[1] + dd[2] * nn[2];
+      dir = dd.map((v, k) => v - dn * nn[k]); const dl = Math.hypot(...dir) || 1; dir = dir.map((v) => v / dl);
+      const q = proj(p.map((v, k) => v + dir[k] * 0.012)), qn2 = nrm(q), w0 = (1 - i / steps) * (depth ? 0.3 : 0.45), w1 = (1 - (i + 1) / steps) * (depth ? 0.3 : 0.45);
+      seg(p, q, prevN, qn2, d, d + 0.012, w0, w1, s2, 6);
+      if (!depth && i === Math.floor(steps / 2) && rng() < 0.6) twig(q, d + 0.012, dir.map((v) => v + (rng() - 0.5) * 1.6), len * 0.55, 1);
+      p = q; prevN = qn2; d += 0.012;
+    }
+  };
+  for (const s of twigSrc) {
+    if (rng() > qn('twigs', 0.45)) continue;
+    const tg = s.next.map((v, k) => v - s.p[k]), bi = [s.n[1] * tg[2] - s.n[2] * tg[1], s.n[2] * tg[0] - s.n[0] * tg[2], s.n[0] * tg[1] - s.n[1] * tg[0]];
+    const toC = [0 - s.p[0], 0 - s.p[1], Math.sign(s.p[2]) * 0.2 - s.p[2]], sg = bi[0] * toC[0] + bi[1] * toC[1] + bi[2] * toC[2] < 0 ? -1 : 1;
+    twig(s.p, s.d, bi.map((v) => v * sg), 0.04 + 0.07 * rng(), 0);
+  }
+  const maxD = Math.max(...aD);
+  const g = new THREE.BufferGeometry();
+  for (const [name, arr, k] of [['position', pos, 3], ['aN', nor, 3], ['aD', aD.map((v) => v / maxD), 1], ['aS', aS, 1], ['aW', aW, 1], ['aF', aF, 1]]) g.setAttribute(name, new THREE.BufferAttribute(new Float32Array(arr), k));
+  const m = new THREE.ShaderMaterial({
+    uniforms: { ...U, uG: { value: qn('globetree', 0.34) }, uFl: { value: new THREE.Vector3(qn('lobebase', 0.55), qn('lobeflow', 1.4), qn('lobewaves', 3)) } },
+    vertexShader: `
+      uniform float uT, uG; uniform vec3 uFl; attribute vec3 aN; attribute float aD, aS, aW, aF; varying float vI;
+      const float TAU = 6.2831853;
+      void main(){
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        gl_Position = projectionMatrix * mv;
+        float ndv = dot(normalize(normalMatrix * aN), normalize(-mv.xyz)), an = abs(ndv);
+        // aF 1: contorno exterior — sólo donde es silueta (|ndv| chico)
+        // aF 2: cisura lateral — sólo de cara · aF 4: costura (plano medio) — sólo de costado
+        // aF 5: velo de la cisura — siempre (atenuado si queda detrás) · aF 6: ramas — superficie normal
+        float vis = aF < 1.5 ? (1.0 - smoothstep(0.18, 0.5, an)) * mix(0.35, 1.0, smoothstep(-0.3, 0.1, ndv))
+                  : aF < 2.5 ? smoothstep(0.12, 0.55, ndv)
+                  : aF < 4.5 ? 1.4 * smoothstep(0.3, 0.75, an)
+                  : aF < 5.5 ? mix(${LABM ? "0.15" : "0.45"}, 1.0, smoothstep(-0.4, 0.2, ndv))
+                  : mix(0.12, 1.0, smoothstep(-0.2, 0.3, ndv));
+        float rim = aF < 1.5 ? 0.6 * pow(1.0 - an, 3.0) : 0.0;
+        // pulsos que salen del nudo y recorren las líneas (4 por ciclo de 14 s => entero en el loop de 7 s)
+        float flow = pow(0.5 + 0.5 * cos(TAU * (aD * uFl.z - uT * 4.0)), 7.0);
+        float front = smoothstep(-0.85, 0.85, mv.z + 6.0);
+        vI = uG * aW * vis * (1.0 + rim) * (uFl.x + uFl.y * flow) * mix(0.4, 1.2, front) * (0.85 + 0.15 * sin(TAU * (uT * 2.0 + aS)));
+      }`,
+    fragmentShader: 'varying float vI; void main(){ gl_FragColor = vec4(vec3(0.74, 0.72, 1.0) * vI, 1.0); }',
+    transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending,
+  });
+  const lines = new THREE.LineSegments(g, m); lines.frustumCulled = false; lines.renderOrder = 1;
+  window.stats = { ...(window.stats || {}), lobeTree: { segs: pos.length / 6, ms: Math.round(performance.now() - t0) } };
+  return lines;
+}
+
+function buildUnionBranches() {
+  const rng = mulberry32(2718), CEN = brain.strands.CEN, n3 = (() => { const p = mulberry32(31); return (v) => Math.sin(v * 12.9 + p() * 0) ; })();
+  // punto de superficie (cara frontal/superior) para (y, z): primer punto interior avanzando desde el frente
+  const surf = (y, z) => { for (let x = -0.75; x < 0.4; x += 0.004) if (sdf(x, y, z) < 0) return [x + 0.004, y, z]; return null; };
+  const pos = [], aT = [], aS = [];
+  const addCurve = (pts, s2) => { for (let i = 0; i < pts.length - 1; i++) { const u0 = i / (pts.length - 1), u1 = (i + 1) / (pts.length - 1);
+    pos.push(...pts[i].map((v, k) => v - CEN[k]), ...pts[i + 1].map((v, k) => v - CEN[k])); aT.push(u0, u1); aS.push(s2, s2); } };
+  // rama principal: fondo del canal con leve serpenteo
+  const main = [];
+  for (let y = 0.03; y <= 0.37; y += 0.008) { const z = 0.006 * Math.sin(y * 55) + 0.004 * Math.sin(y * 131); const p = surf(y, z); if (p) main.push(p); }
+  for (let k = 0; k < 3; k++) addCurve(main.map((p) => [p[0], p[1] + (rng() - 0.5) * 0.004, p[2] + (rng() - 0.5) * 0.006]), rng());
+  // ramas: suben por los labios de cada hemisferio, curvándose; algunas con sub-rama
+  const branch = (y0, side, len, depth) => {
+    const pts = [], bend = (rng() - 0.5) * 0.12, steps = 10;
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps, y = y0 + bend * t * t + (rng() - 0.5) * 0.004, z = side * (0.004 + len * t);
+      const p = surf(y, z); if (p) pts.push(p); else break;
+    }
+    if (pts.length > 3) {
+      addCurve(pts, rng());
+      if (depth < 1 && rng() < 0.55) { const j = 3 + Math.floor(rng() * (pts.length - 4)); const q = pts[Math.max(0, Math.min(pts.length - 1, j))]; branch(q[1], side, len * 0.55, depth + 1); }
+    }
+  };
+  for (let y = 0.05; y <= 0.34; y += 0.022 + rng() * 0.02) for (const side of [-1, 1]) if (rng() < 0.85) branch(y, side, 0.06 + rng() * 0.08, 0);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+  g.setAttribute('aT', new THREE.BufferAttribute(new Float32Array(aT), 1));
+  g.setAttribute('aS', new THREE.BufferAttribute(new Float32Array(aS), 1));
+  const lines = new THREE.LineSegments(g, lineMaterial(qn('gunion', 0.17))); lines.frustumCulled = false; lines.renderOrder = 1;
+  return lines;
+}
+
+// ---------- Neuronas viajeras: impulsos que recorren las líneas del cerebro (pliegues, fibras, hebras) ----------
+// Cada impulso es una cabeza brillante con estela corta; avanza por una curva cúbica, gira con el cerebro
+// y su fase es periódica (vueltas enteras por ciclo) => loop sin saltos.
+function buildTravelers() {
+  const rng = mulberry32(8080), { CEN, GL } = brain.strands, e = 0.003;
+  const grad = (f, m) => [0, 1, 2].map((k) => { const a = [...m], b = [...m]; a[k] += e; b[k] -= e; return (f(...a) - f(...b)) / (2 * e); });
+  const proj = (m) => { for (let i = 0; i < 3; i++) { const d = sdf(...m), g = grad(sdf, m), l2 = g[0] * g[0] + g[1] * g[1] + g[2] * g[2] || 1; for (let k = 0; k < 3; k++) m[k] -= d * g[k] / l2; } return m; };
+  // cúbica que pasa por 4 muestras (t = 0, 1/3, 2/3, 1)
+  const fit = (Q) => [Q[0], Q[0].map((_, k) => (-5 * Q[0][k] + 18 * Q[1][k] - 9 * Q[2][k] + 2 * Q[3][k]) / 6),
+                      Q[0].map((_, k) => (2 * Q[0][k] - 9 * Q[1][k] + 18 * Q[2][k] - 5 * Q[3][k]) / 6), Q[3]];
+  const cubics = [];
+  // a) a lo largo de los pliegues: se sigue la curva de nivel del campo de circunvoluciones sobre la superficie
+  const NG = qn('ntravg', 170);
+  for (let tries = 0; cubics.length < NG && tries < NG * 15; tries++) {
+    const i = 2 * Math.floor(rng() * (GL.length / 2));
+    let m = GL[i].map((v, k) => v + CEN[k]); const pts = [m.slice()], dir = rng() < 0.5 ? 1 : -1;
+    for (let st = 0; st < 18; st++) {
+      const n = grad(sdf, m), nl = Math.hypot(...n) || 1, nn = n.map((v) => v / nl);
+      const g = grad(gyriField, m), gd = g[0] * nn[0] + g[1] * nn[1] + g[2] * nn[2], gt = g.map((v, k) => v - gd * nn[k]), gl = Math.hypot(...gt);
+      if (gl < 1e-4) break;
+      const t = [nn[1] * gt[2] - nn[2] * gt[1], nn[2] * gt[0] - nn[0] * gt[2], nn[0] * gt[1] - nn[1] * gt[0]].map((v) => (v / gl) * dir);
+      m = proj(m.map((v, k) => v + t[k] * 0.016)); pts.push(m.slice());
+    }
+    if (pts.length < 12) continue;
+    const Q = [0, Math.floor(pts.length / 3), Math.floor((2 * pts.length) / 3), pts.length - 1].map((j) => pts[j].map((v, k) => v - CEN[k]));
+    cubics.push({ c: fit(Q), g: 1 });
+  }
+  // b) por fibras interiores, conexiones y hebras del hueco
+  const NP = qn('ntravp', 70);
+  for (let j = 0; j < NP && PATHS.length; j++) {
+    const [A, C, B] = PATHS[Math.floor(rng() * PATHS.length)];
+    cubics.push({ c: [A, A.map((v, k) => v + (2 / 3) * (C[k] - v)), B.map((v, k) => v + (2 / 3) * (C[k] - v)), B], g: 0.8 });
+  }
+  const TRAIL = 5, P = [], AA = [], BB = [], CC = [], DD = [], R = [];
+  for (const { c, g } of cubics) {
+    const ph = rng(), spd = 1 + Math.floor(rng() * 2), rev = rng() < 0.5;
+    const cc = rev ? [c[3], c[2], c[1], c[0]] : c;
+    for (let k = 0; k < TRAIL; k++) { P.push(0, 0, 0); AA.push(...cc[0]); BB.push(...cc[1]); CC.push(...cc[2]); DD.push(...cc[3]); R.push(ph, spd, k, g * (0.7 + 0.3 * rng())); }
+  }
+  const geo = new THREE.BufferGeometry();
+  for (const [name, arr, n] of [['position', P, 3], ['aA', AA, 3], ['aB', BB, 3], ['aC', CC, 3], ['aD', DD, 3], ['aR', R, 4]]) geo.setAttribute(name, new THREE.BufferAttribute(new Float32Array(arr), n));
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { ...U, uG: { value: qn('gtravel', 2.6) } },
+    vertexShader: `
+      uniform float uT, uScale, uG; attribute vec3 aA, aB, aC, aD; attribute vec4 aR; varying float vI;
+      void main(){
+        float tt = fract(aR.x + aR.y * uT) * 1.15 - aR.z * 0.03;              // cabeza + estela; 15 % de pausa entre recorridos
+        float u = clamp(tt, 0.0, 1.0), iu = 1.0 - u;
+        vec3 p = iu * iu * iu * aA + 3.0 * iu * iu * u * aB + 3.0 * iu * u * u * aC + u * u * u * aD;
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        gl_Position = projectionMatrix * mv;
+        float front = smoothstep(-0.85, 0.85, mv.z + 6.0);
+        float on = step(0.0, tt) * step(tt, 1.0) * sin(3.14159 * u);
+        vI = uG * aR.w * on * (1.0 - aR.z * 0.2) * mix(0.3, 1.15, front);
+        gl_PointSize = (2.5 - aR.z * 0.35) * mix(0.85, 1.15, front) * uScale;
+      }`,
+    fragmentShader: 'varying float vI; void main(){ float r = length(gl_PointCoord - 0.5) * 2.0; if (r > 1.0) discard; gl_FragColor = vec4(vec3(0.82, 0.8, 1.0) * exp(-r * r * 3.0) * vI, 1.0); }',
+    transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending,
+  });
+  const pts = new THREE.Points(geo, mat); pts.frustumCulled = false; pts.renderOrder = 2;
+  window.stats = { ...(window.stats || {}), travelers: cubics.length };
+  return pts;
+}
+
+function buildMidline() {
+  const rng = mulberry32(777), CEN = brain.strands.CEN, pos = [], aT = [], aS = [];
+  const ext = qn('midext', 0.06), NL = qn('permid', 24), STEP = 0.004;
+  const add = (x, z, ya, yb, s2) => {                                    // un tramo recto en el plano medial, con desvanecido en sus puntas
+    const n = Math.max(2, Math.round((yb - ya) / 0.02));
+    for (let j = 0; j < n; j++) {
+      const u0 = j / n, u1 = (j + 1) / n, P = (u) => [x - CEN[0], ya + (yb - ya) * u - CEN[1], z - CEN[2]];
+      pos.push(...P(u0), ...P(u1)); aT.push(u0, u1); aS.push(s2, s2);
+    }
+  };
+  for (let i = 0; i < NL; i++) {
+    const x = -0.5 + (i + rng() * 0.8) / NL * 1.0, z = (rng() - 0.5) * 0.012, s2 = rng();
+    // tramos donde HAY cerebro sobre el plano medial (se corta en el hueco); sólo los extremos exteriores salen un poco
+    const spans = []; let y0 = null, yMin = qn('fy', CAVITY_APEX[1]) - 0.01;     // desde el pellizco hacia la cima
+    for (let y = yMin; y <= 0.5 + STEP; y += STEP) {
+      const inside = y <= 0.5 && sdf(x, y, 0.03) < 0;
+      if (inside && y0 === null) y0 = y;
+      if (!inside && y0 !== null) { spans.push([y0, y - STEP]); y0 = null; }
+    }
+    if (!spans.length) continue;
+    spans[spans.length - 1][1] += ext;                                   // sólo sale por el borde superior (derecha en la pose inicial)
+    for (const [ya, yb] of spans) if (yb - ya > 0.03) add(x, z, ya, yb, s2);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+  g.setAttribute('aT', new THREE.BufferAttribute(new Float32Array(aT), 1));
+  g.setAttribute('aS', new THREE.BufferAttribute(new Float32Array(aS), 1));
+  const m = lineMaterial(qn('gmid', 0.045));
+  // brillo parejo a lo largo del tramo; y sólo cuando el plano central se ve de canto (pose inicial): al girar se desvanece
+  m.vertexShader = m.vertexShader
+    .replace('vI = uG * (0.3 + 0.7 * (1.0 - aT))', 'vI = uG * (0.85 + 0.0 * aT) * pow(1.0 - abs(normalize(normalMatrix * vec3(0.0, 0.0, 1.0)).z), 4.0)')
+    .replace('* smoothstep(0.0, 0.08, aT) * (1.0 - smoothstep(0.85, 1.0, aT))', '* smoothstep(0.0, 0.1, aT) * (1.0 - smoothstep(0.9, 1.0, aT))');
+  const lines = new THREE.LineSegments(g, m); lines.frustumCulled = false; lines.renderOrder = 1;
+  return lines;
+}
+
+// ---------- Circunvoluciones como trazos continuos: segmentos cortos tangentes al pliegue sobre la superficie en relieve ----------
+// Muchos segmentos tenues que se solapan forman trazos humosos continuos (como en la referencia) sin llenar el cerebro de puntos.
+function buildGyriStrokes() {
+  const rng = mulberry32(4711), { CEN, GL } = brain.strands, frac = qn('strokes', 0.098), pos = [], nor = [], aS = [], e = 0.003;
+  for (let i = 0; i < GL.length; i += 2) {
+    if (rng() > frac) continue;
+    const p = GL[i], n = GL[i + 1], m = [p[0] + CEN[0], p[1] + CEN[1], p[2] + CEN[2]];
+    if (Math.abs(m[2]) < qn('seam', 0.02) && m[1] > -0.02) continue;   // junto a la unión no: sus paredes formaban dos rayas paralelas
+    // gradiente del campo de pliegues, proyectado al plano tangente; la tangente del trazo es perpendicular a él
+    const g = [0, 1, 2].map((k) => { const a = [...m], b = [...m]; a[k] += e; b[k] -= e; return gyriField(...a) - gyriField(...b); });
+    const gn = g[0] * n[0] + g[1] * n[1] + g[2] * n[2], gt = g.map((v, k) => v - gn * n[k]), gl = Math.hypot(...gt);
+    if (gl < 1e-5) continue;
+    const t = [n[1] * gt[2] - n[2] * gt[1], n[2] * gt[0] - n[0] * gt[2], n[0] * gt[1] - n[1] * gt[0]].map((v) => v / gl);
+    const half = 0.012 + 0.012 * rng(), sd = rng();
+    pos.push(p[0] - t[0] * half, p[1] - t[1] * half, p[2] - t[2] * half, p[0] + t[0] * half, p[1] + t[1] * half, p[2] + t[2] * half);
+    nor.push(...n, ...n); aS.push(sd, sd);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+  g.setAttribute('aN', new THREE.BufferAttribute(new Float32Array(nor), 3));
+  g.setAttribute('aS', new THREE.BufferAttribute(new Float32Array(aS), 1));
+  const m = new THREE.ShaderMaterial({
+    uniforms: { ...U, uG: { value: qn('gstroke', 0.095) } },
+    vertexShader: `
+      uniform float uT, uG; attribute vec3 aN; attribute float aS; varying float vI;
+      const float TAU = 6.2831853;
+      void main(){
+        float a = TAU * uT;
+        vec3 p = position + aN * 0.004 * sin(a + aS * TAU);                    // respiración leve
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        gl_Position = projectionMatrix * mv;
+        float ndv = dot(normalize(normalMatrix * aN), normalize(-mv.xyz));
+        float vis = mix(0.04, 1.0, smoothstep(-0.12, 0.3, ndv));                // cara trasera apagada
+        float slope = mix(0.45, 1.9, pow(1.0 - abs(ndv), 1.3));                 // costados de cada giro más brillantes => bulto
+        float w = pow(0.5 + 0.5 * cos(TAU * (dot(position, vec3(1.0, 0.25, 0.1)) * 1.6 - 1.0 * uT)), 10.0);
+        float front = smoothstep(-0.85, 0.85, mv.z + 6.0);
+        vI = uG * vis * slope * (0.75 + 0.6 * w) * (0.7 + 0.3 * sin(a * 2.0 + aS * TAU)) * mix(0.3, 1.25, front);
+      }`,
+    fragmentShader: 'varying float vI; void main(){ gl_FragColor = vec4(vec3(0.66, 0.63, 1.0) * vI, 1.0); }',
+    transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending,
+  });
+  const lines = new THREE.LineSegments(g, m); lines.frustumCulled = false; lines.renderOrder = 1;
+  return lines;
+}
+
+// ---------- Hebras internas: haces de líneas finas y tenues que convergen sobre el hueco (sombra fluida, no puntos) ----------
+function buildStrandLines() {
+  const rng = mulberry32(2024), CEN = brain.strands.CEN, F = [qn('fx', CAVITY_APEX[0]) - CEN[0], qn('fy', CAVITY_APEX[1]) - CEN[1], 0 - CEN[2]];   // fondo del hueco, atrás (donde iría el cerebelo)   // fondo del hueco central inferior   // convergencia en la cavidad inferior
+  const P = brain.pos, K = brain.kind, ends = [];
+  for (let tries = 0; ends.length < qn('nstrands', 26) && tries < 200000; tries++) {
+    const i = Math.floor(rng() * K.length); if (K[i] > 2.5) continue;
+    const E = [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]], d = Math.hypot(E[0] - F[0], E[1] - F[1], E[2] - F[2]);
+    if (d < 0.22 || d > 0.75 || E[1] + CEN[1] > -0.05 || E[0] + CEN[0] > 0.05) continue;   // bordes de la abertura, hacia el frente   // hacia la cara inferior (la izquierda en la pose inicial)   // hacia la cara inferior de ambos hemisferios
+    if (ends.some((q) => Math.hypot(q[0] - E[0], q[1] - E[1], q[2] - E[2]) < 0.07)) continue;   // repartidas
+    ends.push(E);
+  }
+  const pos = [], aT = [], aS = [], SEG = 48, PER = qn('perstrand', 10);
+  for (const E of ends) {
+    // curvatura en un mismo sentido (membranas que giran hacia el centro), no rayos rectos
+    const mid = E.map((v, k) => (v + F[k]) / 2), dl = Math.hypot(E[0] - F[0], E[1] - F[1], E[2] - F[2]);
+    const sw = [-(E[1] - F[1]) / dl, (E[0] - F[0]) / dl, 0], amt = (0.12 + 0.12 * rng()) * dl;
+    const ctrl = mid.map((v, k) => v + sw[k] * amt + (rng() - 0.5) * 0.05), sd = rng();
+    for (let b = 0; b < PER; b++) {
+      const cj = ctrl.map((v) => v + (rng() - 0.5) * 0.03), ej = E.map((v) => v + (rng() - 0.5) * 0.11), s2 = sd + rng() * 0.15;
+      const Fj = [F[0] + (rng() - 0.5) * 0.12, F[1] + (rng() - 0.5) * 0.03, F[2] + (rng() - 0.5) * 0.02];   // convergen en un pellizco, no en un punto
+      const pt = (t) => [0, 1, 2].map((k) => (1 - t) * (1 - t) * Fj[k] + 2 * (1 - t) * t * cj[k] + t * t * ej[k]);
+      if (b === 0) PATHS.push([Fj, cj, ej]);
+      for (let j = 0; j < SEG; j++) { const t0 = j / SEG, t1 = (j + 1) / SEG; pos.push(...pt(t0), ...pt(t1)); aT.push(t0, t1); aS.push(s2, s2); }
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+  g.setAttribute('aT', new THREE.BufferAttribute(new Float32Array(aT), 1));
+  g.setAttribute('aS', new THREE.BufferAttribute(new Float32Array(aS), 1));
+  const m = lineMaterial(qn('gstrandl', 0.07));
+  const lines = new THREE.LineSegments(g, m); lines.frustumCulled = false; lines.renderOrder = 1;
+  window.stats = { ...(window.stats || {}), strands: ends.length };
+  return lines;
+}
+
+// ---------- Luces de la esfera: puntos sobre la superficie 3D que giran con el cerebro + cometas en órbita ----------
+const orb = (() => {
+  const rng = mulberry32(31337), P = [], A = [], U2 = [], V2 = [], R = [];
+  // radio 3D tal que la silueta proyectada coincida con el círculo medido (413 px)
+  const rp = SPHERE.r * WPP, RS = rp / Math.sqrt(1 + (rp / CAM_D) ** 2);
+  const dir = () => { const z = rng() * 2 - 1, a = rng() * TAU, r = Math.sqrt(1 - z * z); return [r * Math.cos(a), z, r * Math.sin(a)]; };
+  // A = (tipo, j de la estela, vueltas con signo, fase)   tipo 0: luz en la superficie · 1: cometa
+  const NORB = qn('norb', 650);
+  for (let i = 0; i < 2600; i++) {
+    const dd = dir(), a0 = rng(), r4 = [rng(), rng(), rng(), rng()];   // misma secuencia que con 2600 luces => cometas idénticos
+    if (i < NORB) { P.push(...dd.map((v) => v * RS)); A.push(0, 0, 0, a0); U2.push(0, 0, 0); V2.push(0, 0, 0); R.push(...r4); }
+  }
+  for (let c = 0; c < qn('ncomet', 6); c++) {
+    const u = dir(); let v = dir(); const d = u[0] * v[0] + u[1] * v[1] + u[2] * v[2]; v = v.map((x, k) => x - d * u[k]); const l = Math.hypot(...v); v = v.map((x) => x / l);
+    const laps = (1 + Math.floor(rng() * 2)) * (rng() < 0.5 ? 1 : -1), ph = rng();
+    for (let j = 0; j < 160; j++) { P.push(0, 0, 0); A.push(1, j / 160, laps, ph); U2.push(...u); V2.push(...v); R.push(rng(), rng(), rng(), rng()); }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(P), 3));
+  g.setAttribute('aA', new THREE.BufferAttribute(new Float32Array(A), 4));
+  g.setAttribute('aU', new THREE.BufferAttribute(new Float32Array(U2), 3));
+  g.setAttribute('aV', new THREE.BufferAttribute(new Float32Array(V2), 3));
+  g.setAttribute('aR', new THREE.BufferAttribute(new Float32Array(R), 4));
+  const m = new THREE.ShaderMaterial({
+    uniforms: { ...U, uRS: { value: RS }, uG: { value: new THREE.Vector2(qn('gorb', 1.6), qn('gcomet', 2.4)) } },
+    vertexShader: `
+      uniform float uT, uTr, uScale, uRS; uniform vec2 uG; attribute vec4 aA, aR; attribute vec3 aU, aV; varying float vI;
+      const float TAU = 6.2831853;
+      void main(){
+        float a = TAU * uT; vec3 p = position; float b;
+        if (aA.x < 0.5) {
+          // luz en la superficie: titila con frecuencia entera
+          float tw = 0.35 + 0.65 * pow(0.5 + 0.5 * sin(a * (1.0 + floor(aR.x * 4.0)) + aR.y * TAU), 3.0);
+          b = uG.x * tw * (0.4 + 0.6 * aR.z);
+        } else {
+          // cometa: cabeza que recorre un círculo máximo y estela que se apaga
+          float ang = TAU * (aA.w + aA.z * uTr) - sign(aA.z) * aA.y * 0.9;
+          p = uRS * (cos(ang) * aU + sin(ang) * aV);
+          b = uG.y * pow(1.0 - aA.y, 2.2);
+        }
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        gl_Position = projectionMatrix * mv;
+        vec3 nv = normalize(normalMatrix * normalize(p)), vd = normalize(-mv.xyz);
+        float ndv = dot(nv, vd);
+        // más visibles hacia el borde (como el aro de la referencia); la cara trasera más tenue
+        b *= (0.25 + 1.2 * pow(1.0 - abs(ndv), 3.0)) * (ndv < 0.0 ? 0.55 : 1.0);
+        vI = b;
+        gl_PointSize = (aA.x < 0.5 ? 2.6 + 2.0 * aR.w : 4.2 * (1.0 - 0.6 * aA.y)) * uScale;
+      }`,
+    fragmentShader: `
+      varying float vI;
+      void main(){ float r = length(gl_PointCoord - 0.5) * 2.0; if (r > 1.0) discard; gl_FragColor = vec4(vec3(0.66, 0.66, 1.0) * exp(-r * r * 3.0) * vI, 1.0); }`,
+    transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending,
+  });
+  const pts = new THREE.Points(g, m); pts.frustumCulled = false; pts.renderOrder = 2;
+  const grp = new THREE.Group(), sp = new THREE.Group();
+  grp.position.set((SPHERE.x - REF.w / 2) * WPP, -(SPHERE.y - REF.h / 2) * WPP, 0);
+  sp.add(pts); grp.add(sp); scene.add(grp);
+  return sp;
+})();
+
+// Polvo en espacio de pantalla (coordenadas de referencia → clip)
+const dust = buildDust();
+const dGeo = new THREE.BufferGeometry();
+dGeo.setAttribute('position', new THREE.BufferAttribute(dust.pos, 3));
+dGeo.setAttribute('aB', new THREE.BufferAttribute(dust.bright, 1));
+dGeo.setAttribute('aS', new THREE.BufferAttribute(dust.size, 1));
+dGeo.setAttribute('aSeed', new THREE.BufferAttribute(dust.seed, 4));
+const dustPts = new THREE.Points(dGeo, new THREE.ShaderMaterial({
+  uniforms: { ...U, uGain: { value: qn('gd', 0.5) } },
+  vertexShader: `
+    uniform float uT, uScale, uGain; uniform vec2 uOrig, uRes; attribute float aB, aS; attribute vec4 aSeed; varying float vI;
+    void main(){
+      float a = 6.2831853 * uT;
+      vec2 p = position.xy + 6.0 * vec2(sin(a * aSeed.w + aSeed.x * 6.28), cos(a * aSeed.w + aSeed.y * 6.28));
+      vec2 s = uOrig + p * uScale;
+      gl_Position = vec4(s.x / uRes.x * 2.0 - 1.0, 1.0 - s.y / uRes.y * 2.0, 0.0, 1.0);
+      vI = aB * uGain * (0.6 + 0.4 * sin(a * 4.0 + aSeed.z * 6.28));
+      gl_PointSize = aS * uScale;
+    }`,
+  fragmentShader: `
+    varying float vI;
+    void main(){ float r = length(gl_PointCoord - 0.5) * 2.0; if (r > 1.0) discard; gl_FragColor = vec4(vec3(0.6, 0.58, 1.0) * exp(-r * r * 3.0) * vI, 1.0); }`,
+  transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending,
+}));
+dustPts.frustumCulled = false;
+scene.add(dustPts);
+
+// ---------- Circuitos: geometría extraída de la referencia ----------
+const SVGNS = 'http://www.w3.org/2000/svg';
+const svg = document.getElementById('circuits');
+const lineCol = `rgb(${COL.line.join(',')})`;
+const circuits = [];
+const I_GAIN = qn('ig', 1 / 62), LK = qn('lk', 0.45);   // LK: brillo global de las líneas (calibrado con ref/compare.mjs)
+function buildCircuits() {
+  const rng = mulberry32(4242);
+  const mk = (g, tag, attrs) => { const e = document.createElementNS(SVGNS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); document.getElementById(g).appendChild(e); return e; };
+  for (const c of CIRCUITS) {
+    const d = 'M' + c.pts.map((p) => p.join(',')).join('L');
+    const common = { d, fill: 'none', 'stroke-linejoin': 'round', 'stroke-linecap': 'round' };
+    const glow = mk('g-glow', 'path', { ...common, stroke: lineCol, 'stroke-width': 3 });
+    const base = mk('g-base', 'path', { ...common, stroke: lineCol, 'stroke-width': 1.25 });
+    const L = base.getTotalLength();
+    const end = c.pts.at(-1);
+    const hasPad = !!c.pad;                                     // terminales identificados en la referencia
+    const pad = hasPad ? mk('g-base', 'circle', { cx: end[0], cy: end[1], r: 2.4, fill: 'rgb(150,165,255)' }) : null;
+    const padGlow = hasPad ? mk('g-glow', 'circle', { cx: end[0], cy: end[1], r: 4.5, fill: lineCol }) : null;
+    // Pulso: cabeza + estela (3 trazos apilados con la misma cabeza) + glow ancho
+    const tails = [[10, 1.0, 'rgb(170,185,255)', 1.6], [38, 0.5, lineCol, 1.6], [120, 0.22, lineCol, 1.4]];
+    const pulse = tails.map(([len, op, col, w]) => ({ len, op, e: mk('g-pulse', 'path', { ...common, stroke: col, 'stroke-width': w, 'stroke-dasharray': `${len} ${L + 400}` }) }));
+    const pulseWide = mk('g-pulse-wide', 'path', { ...common, stroke: lineCol, 'stroke-width': 6, 'stroke-dasharray': `60 ${L + 400}` });
+    const lvl0 = Math.min(1, c.I * I_GAIN);
+    // Variación periódica suave: 3 armónicos enteros con fases propias (parpadeo orgánico, no sincronizado)
+    const H = [2, 3, 5].map((k, i) => ({ k, a: [0.55, 0.3, 0.15][i] * (0.6 + 0.8 * rng()), ph: rng() }));
+    const f = (t) => H.reduce((s, h) => s + h.a * Math.sin(TAU * (h.k * t + h.ph)), 0);
+    circuits.push({ H, pts: c.pts, glow, base, pad, padGlow, pulse, pulseWide, L, lvl0, f, f0: f(0), amp: 0.45 + 0.25 * rng(),
+      laps: L < 260 ? 12 : 6, ph: rng(), pulseOn: rng() < 0.8 });
+  }
+}
+
+// ---------- Tiempo ----------
+const SPIN_Y = LABM, SPIN_DIR = Q.get('dir') === 'cw' ? -1 : 1;   // ?spin=y [&dir=cw]: giro horizontal (por defecto antihorario)
+let labSpin = null;                       // lab: ángulo del giro automático (acumulado en tiempo real, se puede pausar)
+const smoothstep01 =(x) => { x = Math.min(1, Math.max(0, x)); return x * x * (3 - 2 * x); };
+function seek(sec) {
+  const t = (((sec % DUR) + DUR) % DUR) / DUR, tr = (((sec % ROT) + ROT) % ROT) / ROT;
+  U.uT.value = t; U.uTr.value = tr;
+  if (SPIN_Y) {
+    // experimento (?spin=y): giro horizontal alrededor del eje vertical de pantalla; antihorario visto desde arriba (+y)
+    spin.rotation.y = labSpin ?? SPIN_DIR * TAU * tr;
+    orb.quaternion.copy(user.quaternion).multiply(spin.quaternion);   // las luces de la esfera siguen al cerebro (también la rotación manual)
+  } else {
+    spin.rotation.x = -TAU * tr;                                // giro vertical hacia arriba (eje horizontal de pantalla): la cara lateral sube y pasa por arriba; vuelta completa en 14 s
+    orb.rotation.x = spin.rotation.x;                          // las luces de la esfera giran con el cerebro
+  }
+  for (const c of circuits) {
+    // nivel del trazo: en t=0 igual al de la referencia; luego se enciende/apaga suavemente
+    const lvl = Math.min(1, Math.max(0.12, c.lvl0 + c.amp * (c.f(t) - c.f0)));
+    c.base.setAttribute('stroke-opacity', (LK * (0.22 + 0.78 * lvl)).toFixed(3));
+    c.glow.setAttribute('stroke-opacity', (LK * 1.1 * lvl * lvl).toFixed(3));
+    // pulso: recorre la ruta de afuera hacia adentro; P > L+estela => uno a la vez, entero de vueltas por loop
+    const P = c.L + 400 + 160, h = ((c.ph + c.laps * tr) % 1) * P;      // posición de la cabeza (0..P)
+    const vis = c.pulseOn ? Math.min(1, Math.max(0, (c.L + 30 - h) / 30)) * Math.min(1, h / 20) : 0;
+    const pk = vis * (0.35 + 0.65 * lvl);
+    for (const p of c.pulse) { p.e.setAttribute('stroke-dashoffset', (p.len - h).toFixed(2)); p.e.setAttribute('stroke-opacity', (p.op * pk).toFixed(3)); }
+    c.pulseWide.setAttribute('stroke-dashoffset', (60 - h).toFixed(2)); c.pulseWide.setAttribute('stroke-opacity', (0.5 * pk).toFixed(3));
+    if (c.pad) {
+      const hit = c.pulseOn ? Math.exp(-(((h - c.L) / 45) ** 2)) : 0;         // destello cuando el pulso llega al terminal
+      c.pad.setAttribute('fill-opacity', Math.min(1, 0.25 + 0.75 * lvl + hit).toFixed(3));
+      c.padGlow.setAttribute('fill-opacity', Math.min(1, 0.6 * lvl + 0.9 * hit).toFixed(3));
+    }
+  }
+  renderer.setRenderTarget(rt); renderer.setClearColor(0x000000, 1); renderer.clear(); renderer.render(scene, camera);
+  renderer.setRenderTarget(null); renderer.render(comp, orthoCam);
+}
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false);
+  const buf = renderer.getDrawingBufferSize(new THREE.Vector2());
+  rt.setSize(buf.x, buf.y);
+  const s = buf.y / REF.h;
+  U.uRes.value.copy(buf); U.uScale.value = s;
+  U.uOrig.value.set(buf.x / 2 - (REF.w / 2) * s, 0);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  const vw = REF.h * w / h;
+  svg.setAttribute('viewBox', `${(REF.w / 2 - vw / 2).toFixed(2)} 0 ${vw.toFixed(2)} ${REF.h}`);
+}
+
+buildCircuits();
+resize();
+let lastT = qn('t', 0);
+addEventListener('resize', () => { resize(); seek(lastT); });
+const LEN = qn('len', 7);                  // duración de la composición: 7 s (mismo ritmo y giro; al terminar vuelve a empezar)
+window.DUR = LEN;
+window.seek = (s) => { lastT = s; seek(s); };
+window.stats = { brain: brain.kind.length, dust: dust.size.length, circuits: circuits.length };
+// Gancho de exportación (lo usa export-scene.mjs para empaquetar la escena exacta en un solo canvas)
+window.__export = { scene, comp, camera, U, LK, LEN, DUR, ROT, REF, COL, spin, orb,
+  circuits: circuits.map((c) => ({ pts: c.pts, L: c.L, lvl0: c.lvl0, amp: c.amp, H: c.H, ph: c.ph, laps: c.laps, pulseOn: c.pulseOn, pad: !!c.pad })) };
+window.seek(lastT);
+if (LABM) setupLab();
+else if (Q.has('play')) {
+  const t0 = performance.now();
+  const loop = (now) => { window.seek(((now - t0) / 1000) % LEN); requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+}
+
+// ---------- Laboratorio: giro continuo + panel de rotación (abajo a la derecha) ----------
+function setupLab() {
+  const Lab = { auto: !Q.has('still'), speed: 1, hold: null, spin: SPIN_DIR * TAU * (lastT / ROT) };
+  const qAxis = (ax, ay, az, ang) => new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(ax, ay, az), ang);
+  // rotaciones respecto de la pantalla (eje vertical = izquierda/derecha, eje horizontal = arriba/abajo)
+  const turn = (dx, dy) => { user.quaternion.premultiply(qAxis(0, 1, 0, dx)).premultiply(qAxis(1, 0, 0, dy)); };
+  const VIEWS = {   // vistas predefinidas (la pose base es lateral: frontal a la izquierda)
+    Lateral: [], Frente: [[0, 1, 0, Math.PI / 2]], Atrás: [[0, 1, 0, -Math.PI / 2]], 'Lat. der.': [[0, 1, 0, Math.PI]],
+    Arriba: [[1, 0, 0, Math.PI / 2]], Abajo: [[1, 0, 0, -Math.PI / 2]],
+  };
+  const setView = (k) => { user.quaternion.identity(); for (const r of VIEWS[k]) user.quaternion.premultiply(qAxis(...r)); Lab.spin = 0; Lab.auto = false; sync(); };
+
+  const css = document.createElement('style');
+  css.textContent = `
+    :root { --lab-bg: rgba(14, 18, 52, 0.78); --lab-line: rgba(150, 160, 255, 0.28); --lab-fg: #d9dcff; --lab-dim: #9aa0e6; --lab-acc: #8f9bff; }
+    #lab { position: fixed; right: 16px; bottom: 16px; width: 228px; padding: 12px; border: 1px solid var(--lab-line); border-radius: 12px;
+      background: var(--lab-bg); backdrop-filter: blur(8px); color: var(--lab-fg); font: 12px/1.35 system-ui, sans-serif; user-select: none; z-index: 10; }
+    #lab h4 { margin: 0 0 8px; font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--lab-dim); display: flex; justify-content: space-between; align-items: center; }
+    #lab button { background: rgba(143, 155, 255, 0.1); color: var(--lab-fg); border: 1px solid var(--lab-line); border-radius: 8px; cursor: pointer; font: inherit; }
+    #lab button:hover { background: rgba(143, 155, 255, 0.22); }
+    #lab button:active, #lab button.on { background: rgba(143, 155, 255, 0.36); border-color: var(--lab-acc); }
+    #lab button:focus-visible { outline: 2px solid var(--lab-acc); outline-offset: 1px; }
+    #lab .pad { display: grid; grid-template-columns: repeat(3, 40px); grid-template-rows: repeat(3, 40px); gap: 4px; justify-content: center; margin-bottom: 10px; }
+    #lab .pad button { font-size: 16px; }
+    #lab .views { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin-bottom: 10px; }
+    #lab .views button { padding: 5px 0; }
+    #lab .row { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+    #lab .row > span { width: 62px; color: var(--lab-dim); }
+    #lab .row button { flex: 1; padding: 6px 0; }
+    #lab input[type=range] { flex: 1; accent-color: var(--lab-acc); }
+    #lab .hint { margin-top: 8px; color: var(--lab-dim); font-size: 11px; }
+    #lab.min > :not(h4) { display: none; }
+    #lab [data-min] { border: 0; background: none; padding: 0 4px; font-size: 14px; }
+    #gl { cursor: grab; touch-action: none; } #gl:active { cursor: grabbing; }`;
+  document.head.appendChild(css);
+  const el = document.createElement('div'); el.id = 'lab';
+  el.innerHTML = `<h4><span>Vista 3D · prueba</span><button data-min title="Ocultar / mostrar panel">–</button></h4>
+    <div class="pad">
+      <span></span><button data-hold="0,1" title="Rotar hacia arriba">↑</button><span></span>
+      <button data-hold="-1,0" title="Rotar a la izquierda">←</button><button data-reset title="Volver a la vista lateral">⟲</button><button data-hold="1,0" title="Rotar a la derecha">→</button>
+      <span></span><button data-hold="0,-1" title="Rotar hacia abajo">↓</button><span></span>
+    </div>
+    <div class="views">${Object.keys(VIEWS).map((k) => `<button data-view="${k}">${k}</button>`).join('')}</div>
+    <div class="row"><button data-auto></button></div>
+    <div class="row"><span>Velocidad</span><input type="range" min="0.25" max="6" step="0.25" value="1" data-speed aria-label="Velocidad del giro"></div>
+    <div class="row"><span>Zoom</span><input type="range" min="0.6" max="1.6" step="0.02" value="1" data-zoom aria-label="Zoom"></div>
+    <div class="hint">Arrastra el cerebro para girarlo · flechas del teclado · espacio = pausa · rueda = zoom</div>`;
+  document.body.appendChild(el);
+  const autoBtn = el.querySelector('[data-auto]');
+  const sync = () => { autoBtn.textContent = Lab.auto ? '❚❚  Pausar giro' : '▶  Reanudar giro'; autoBtn.classList.toggle('on', Lab.auto); };
+  sync();
+  autoBtn.onclick = () => { Lab.auto = !Lab.auto; sync(); };
+  el.querySelector('[data-min]').onclick = () => el.classList.toggle('min');
+  el.querySelector('[data-reset]').onclick = () => { user.quaternion.identity(); Lab.spin = 0; };
+  el.querySelectorAll('[data-view]').forEach((b) => (b.onclick = () => setView(b.dataset.view)));
+  el.querySelector('[data-speed]').oninput = (e) => (Lab.speed = Number(e.target.value));
+  const zoomIn = el.querySelector('[data-zoom]');
+  const setZoom = (z) => { z = Math.min(1.6, Math.max(0.6, z)); zoomIn.value = z; pivot.scale.setScalar(z); };
+  zoomIn.oninput = (e) => setZoom(Number(e.target.value));
+  // flechas del panel: mantener presionado = girar de forma continua (90° por segundo)
+  el.querySelectorAll('[data-hold]').forEach((b) => {
+    const [hx, hy] = b.dataset.hold.split(',').map(Number);
+    b.onpointerdown = (e) => { e.preventDefault(); Lab.hold = [hx, hy]; b.setPointerCapture(e.pointerId); };
+    b.onpointerup = b.onpointercancel = () => (Lab.hold = null);
+  });
+  const KEYS = { ArrowUp: [0, 1], ArrowDown: [0, -1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] };
+  addEventListener('keydown', (e) => {
+    if (KEYS[e.key]) { Lab.hold = KEYS[e.key]; e.preventDefault(); }
+    if (e.key === ' ') { Lab.auto = !Lab.auto; sync(); e.preventDefault(); }
+  });
+  addEventListener('keyup', (e) => { if (KEYS[e.key]) Lab.hold = null; });
+  // arrastrar sobre el cerebro: rotación libre
+  let drag = null;
+  canvas.addEventListener('pointerdown', (e) => { drag = [e.clientX, e.clientY]; canvas.setPointerCapture(e.pointerId); });
+  canvas.addEventListener('pointermove', (e) => { if (!drag) return; turn((e.clientX - drag[0]) * 0.008, (e.clientY - drag[1]) * 0.008); drag = [e.clientX, e.clientY]; });
+  canvas.addEventListener('pointerup', () => (drag = null));
+  canvas.addEventListener('wheel', (e) => { e.preventDefault(); setZoom(pivot.scale.x * Math.exp(-e.deltaY * 0.001)); }, { passive: false });
+  // reloj: los efectos siguen su ciclo; el giro avanza en tiempo real (sin reiniciarse cada 7 s) y se puede pausar
+  const t0 = performance.now() - lastT * 1000; let prev = performance.now();
+  const loop = (now) => {
+    const dt = Math.min(0.1, (now - prev) / 1000); prev = now;
+    if (Lab.auto) Lab.spin += SPIN_DIR * TAU * dt / ROT * Lab.speed;
+    if (Lab.hold) turn(Lab.hold[0] * dt * Math.PI / 2, -Lab.hold[1] * dt * Math.PI / 2);
+    labSpin = Lab.spin;
+    window.seek((now - t0) / 1000);
+    requestAnimationFrame(loop);
+  };
+  labSpin = Lab.spin; window.seek(lastT);
+  requestAnimationFrame(loop);                                     // en lab siempre se dibuja (la interacción necesita cuadros)
+  window.lab = { setView, turn, Lab };
+}
+
+</script>
+</body>
+</html>

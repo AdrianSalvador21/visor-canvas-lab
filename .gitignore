@@ -1,0 +1,10 @@
+# dependencias y salida del build
+node_modules/
+dist/
+.vercel
+
+# salidas pesadas de cada proyecto (render, cuadros, versiones viejas, referencias)
+**/out/
+**/frames/
+**/_old/
+**/ref/

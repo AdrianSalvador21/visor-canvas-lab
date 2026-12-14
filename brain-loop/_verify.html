@@ -1,0 +1,11 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Verificación paquete</title>
+<style>html,body{margin:0;height:100%;background:#000;overflow:hidden} canvas{display:block;width:100vw;height:100vh}</style>
+<script type="importmap">{ "imports": { "three": "./node_modules/three/build/three.module.js" } }</script>
+</head><body><canvas id="c"></canvas>
+<script type="module">
+import { createBrainScene } from './dist/brain-scene/brain-scene.js';
+const q = new URLSearchParams(location.search);
+const s = createBrainScene(document.getElementById('c'), { autoplay: q.has('play'), pixelRatio: 1, pauseWhenHidden: false, preserveDrawingBuffer: true });
+window.DUR = s.duration; window.seek = (t) => s.seek(t); window.stats = { paquete: true };
+</script></body></html>

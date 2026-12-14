@@ -1,0 +1,416 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Banking Globe Loop</title>
+<!--
+  Réplica del banner "Banking" (ref/: cuadros del video original de 8 s, 1302×478).
+  Dos globos terráqueos de puntos verde azulado (el delantero, nítido, a la izquierda; otro más grande y ralo detrás),
+  con continentes hechos de puntos, el limbo derecho encendido y una red de nodos verde entre ambos. Alrededor flotan
+  números azules de tres cifras ("345", "567", …), paneles de datos (código G "G1 X61.315 Y47.304 E0.29713", matrices
+  de cifras, columnas desenfocadas), partículas y barritas azules. Arriba al centro hay un halo azul muy tenue.
+  La cámara baja despacio: todo sube con paralaje (lo cercano más rápido) mientras los globos giran; números y paneles
+  aparecen y se desvanecen. Como el original, el loop es de ida y vuelta (boomerang): avanza 4 s y retrocede 4 s,
+  con una frenada suave al llegar a la mitad (t = 4 s). Medido: el cuadro t y el 8 − t del original son casi iguales.
+  Coordenadas: px del cuadro de referencia (x a la derecha, y hacia abajo). El cuadro se escala por altura y se centra.
+  Loop determinista (window.seek): todo depende de τ(t), que vale 0 en t = 0 y en t = DUR, así que cierra sin costura.
+  Parámetros: ?play · ?t=2 · ?dur=8 · ?seed=5 · ?dim=1 (intensidad) · ?speed=1 (cuánto se desplaza la cámara)
+              ?spin=1 (cuánto giran los globos) · ?particles=1 (cantidad de partículas) · ?panels=1 (1 = todos; 0 = sin paneles)
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: rgb(7, 9, 34); overflow: hidden; }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+</style>
+<script type="importmap">{ "imports": { "three": "./node_modules/three/build/three.module.js" } }</script>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<script type="module">
+import * as THREE from 'three';
+THREE.ColorManagement.enabled = false;                    // los colores medidos se usan tal cual (sRGB)
+
+const Q = new URLSearchParams(location.search);
+const qn = (k, d) => (Q.has(k) ? Number(Q.get(k)) : d);
+const DUR = qn('dur', 8);
+const REF = { w: 1302, h: 478 };
+const SEED = qn('seed', 5), DIM = qn('dim', 1), SPEED = qn('speed', 1), SPIN = qn('spin', 1);
+
+// ---------- Tiempo de ida y vuelta ----------
+// u = 0→1 en la primera mitad y 1→0 en la segunda. La ida va a velocidad constante y frena en el último 15 %
+// (medido: los cuadros consecutivos se parecen más entre t ≈ 3.4 s y 4.6 s). τ en "segundos de ida": 0 … 3.7.
+const EASE_A = 0.85;
+const hEase = (u) => u - (u > EASE_A ? (u - EASE_A) ** 2 / (2 * (1 - EASE_A)) : 0);
+const tauOf = (t) => { const T = ((t % DUR) + DUR) % DUR, half = DUR / 2; return 4 * hEase(T <= half ? T / half : (DUR - T) / half); };
+const TAU_MAX = 4 * hEase(1);
+
+// ---------- Azar con semilla ----------
+function mulberry32(a) {
+  return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+const rnd = mulberry32(SEED);
+const range = (a, b) => a + (b - a) * rnd();
+const pick = (a) => a[Math.floor(rnd() * a.length)];
+
+// ---------- Renderer ----------
+const canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: !Q.has('play') });
+renderer.setPixelRatio(Q.has('play') ? Math.min(2, devicePixelRatio) : 1);
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+const scene = new THREE.Scene();
+const camera = new THREE.OrthographicCamera(0, REF.w, 0, -REF.h, -10, 10);
+
+// ---------- Mapa de tierras (equirectangular, polígonos gruesos lon/lat) ----------
+const LAND = [
+  [[-168,66],[-162,70],[-140,70],[-120,72],[-95,72],[-80,70],[-65,62],[-55,52],[-66,45],[-70,42],[-76,38],[-81,31],[-80,25],[-82,28],[-84,30],[-90,29],[-97,26],[-97,21],[-90,18],[-87,21],[-88,15],[-83,9],[-78,8],[-80,7],[-85,10],[-92,14],[-105,20],[-110,24],[-112,30],[-117,32],[-124,40],[-124,48],[-133,56],[-150,60],[-158,57],[-165,60]],
+  [[-50,60],[-42,60],[-20,70],[-18,80],[-35,83],[-60,82],[-70,78],[-55,70]],
+  [[-78,8],[-72,12],[-62,10],[-50,0],[-35,-5],[-38,-13],[-40,-22],[-48,-26],[-53,-34],[-58,-38],[-65,-42],[-68,-52],[-72,-50],[-74,-40],[-71,-30],[-70,-18],[-76,-14],[-81,-5],[-80,0]],
+  [[-17,15],[-17,21],[-10,30],[-6,35],[10,37],[20,32],[30,31],[33,31],[35,28],[43,12],[51,12],[50,2],[40,-10],[40,-16],[35,-24],[32,-29],[20,-35],[17,-29],[12,-17],[13,-6],[9,4],[0,5],[-8,4],[-13,8]],
+  [[44,-25],[47,-25],[50,-15],[49,-12],[44,-17]],
+  [[-10,36],[-9,43],[-2,44],[-4,48],[2,51],[8,54],[10,58],[5,62],[12,66],[20,70],[30,71],[42,68],[60,70],[60,55],[50,45],[40,42],[28,41],[26,38],[22,37],[20,40],[15,40],[16,38],[12,44],[8,44],[3,43],[-1,37]],
+  [[-5,50],[2,51],[0,54],[-3,58],[-6,57],[-5,54]],
+  [[-24,64],[-14,64],[-14,66],[-22,66]],
+  [[26,41],[36,36],[35,32],[43,12],[52,16],[57,23],[60,25],[67,25],[72,20],[77,8],[80,15],[88,22],[92,22],[98,16],[100,5],[104,1],[104,10],[109,12],[108,21],[117,24],[122,31],[120,37],[122,40],[126,38],[129,35],[130,43],[140,48],[141,54],[135,55],[143,59],[155,59],[163,62],[180,66],[180,72],[160,71],[140,73],[110,77],[100,79],[80,73],[68,73],[60,70],[60,55],[50,45],[40,42]],
+  [[130,31],[135,34],[140,35],[142,40],[141,45],[140,42],[135,36],[130,34]],
+  [[95,5],[105,-6],[115,-8],[125,-9],[120,-4],[119,1],[117,7],[110,2],[104,-2],[98,2]],
+  [[131,-1],[141,-2],[150,-10],[141,-9],[133,-4]],
+  [[114,-22],[114,-34],[118,-35],[124,-33],[131,-31],[138,-35],[141,-38],[147,-38],[150,-37],[153,-28],[153,-25],[146,-19],[142,-11],[136,-12],[136,-15],[130,-12],[126,-14],[122,-18]],
+  [[-180,-70],[180,-70],[180,-90],[-180,-90]],
+];
+const landTex = (() => {
+  const c = document.createElement('canvas'); c.width = 720; c.height = 360;
+  const g = c.getContext('2d'); g.fillStyle = '#000'; g.fillRect(0, 0, 720, 360); g.fillStyle = '#fff';
+  for (const poly of LAND) { g.beginPath(); poly.forEach(([lo, la], i) => g[i ? 'lineTo' : 'moveTo']((lo + 180) * 2, (90 - la) * 2)); g.closePath(); g.fill(); }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.NoColorSpace; t.wrapS = THREE.RepeatWrapping; t.minFilter = THREE.LinearFilter; t.generateMipmaps = false;
+  return t;
+})();
+
+// ---------- Fondo + halo + globos: un shader de pantalla completa ----------
+// Globos medidos en ref/: delantero centro ≈ (250, 257), radio ≈ 212; trasero ≈ (468, 250), radio ≈ 250 (limbo derecho x ≈ 700–718).
+// lon: meridiano central (°) en τ = 0 y τ = máx (la tierra se corre a la izquierda); lat: inclinación (se ve el norte).
+const GLOBES = [
+  { cx: [468, 470], cy: [250, 246], r: [250, 250], lon: [55, 70], lat: [22, 24], dot: 2.3, size: 1.2, land: 0.36, sea: 0.025, back: 0.18, rim: [0.25, 1.0], soft: 0.9 },
+  { cx: [249, 255], cy: [258, 252], r: [212, 208], lon: [-14, 8], lat: [26, 32], dot: 1.15, size: 0.75, land: 0.4, sea: 0.02, back: 0.07, rim: [0.75, 1.0], soft: 0.0 },
+];
+const U = {
+  uRes: { value: new THREE.Vector2(1, 1) }, uL: { value: new THREE.Vector2(0.5, 0.87) }, uK: { value: 1 }, uDim: { value: DIM }, uLand: { value: landTex },
+  uG: { value: GLOBES.map(() => new THREE.Vector4()) },     // cx, cy, r, rim
+  uRot: { value: GLOBES.map(() => new THREE.Vector2()) },    // lon, lat (radianes)
+  uP: { value: GLOBES.map((g) => new THREE.Vector4(g.dot * Math.PI / 180, g.size, g.land, g.sea)) },
+  uP2: { value: GLOBES.map((g) => new THREE.Vector2(g.back, g.soft)) },
+};
+const bgMat = new THREE.ShaderMaterial({
+  uniforms: U, depthTest: false, depthWrite: false,
+  vertexShader: `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: `
+    uniform vec2 uRes, uL; uniform float uK, uDim; uniform sampler2D uLand;
+    uniform vec4 uG[2]; uniform vec2 uRot[2]; uniform vec4 uP[2]; uniform vec2 uP2[2];
+    const float PI = 3.14159265;
+    const vec3 BG = vec3(7.0, 9.0, 34.0) / 255.0;
+    const vec3 GREEN = vec3(10.0, 60.0, 34.0) / 255.0;      // aporte sobre el fondo: el punto más vivo queda en ≈ (30, 72, 84)
+    mat3 rotX(float a) { float c = cos(a), s = sin(a); return mat3(1.0, 0.0, 0.0, 0.0, c, s, 0.0, -s, c); }
+    mat3 rotY(float a) { float c = cos(a), s = sin(a); return mat3(c, 0.0, -s, 0.0, 1.0, 0.0, s, 0.0, c); }
+
+    // brillo de los puntos del globo en el punto n (vista: x der., y arriba, z hacia la cámara)
+    vec2 dots(vec3 n, int i, float rpx) {
+      vec4 P = uP[i];
+      mat3 V2W = rotY(uRot[i].x) * rotX(-uRot[i].y);           // vista -> mundo
+      vec3 w = V2W * n;
+      float lat = asin(clamp(w.y, -1.0, 1.0)), lon = atan(w.x, w.z);
+      float d = P.x;
+      float best = 1e9, land = 0.0;
+      for (int k = -1; k <= 1; k++) {                          // fila de latitud más cercana y sus vecinas
+        float latc = (floor(lat / d + 0.5) + float(k)) * d;
+        if (abs(latc) > PI / 2.0) continue;
+        float nl = max(1.0, floor(2.0 * PI * cos(latc) / d));
+        float st = 2.0 * PI / nl;
+        float lonc = floor(lon / st + 0.5) * st;
+        vec3 D = vec3(cos(latc) * sin(lonc), sin(latc), cos(latc) * cos(lonc));
+        vec3 Dv = transpose(V2W) * D;
+        float dist = length(n.xy - Dv.xy) * rpx;
+        if (dist < best) { best = dist; land = texture2D(uLand, vec2(lonc / (2.0 * PI) + 0.5, 0.5 + latc / PI)).r; }
+      }
+      float aa = max(0.6, 0.6 / uK) + uP2[i].y;            // borde en px de referencia: mismo brillo a cualquier resolución
+      float dotA = 1.0 - smoothstep(P.y - aa * 0.5, P.y + aa, best);
+      return vec2(dotA, mix(P.w, P.z, smoothstep(0.3, 0.7, land)));
+    }
+
+    void main() {
+      vec2 px = gl_FragCoord.xy;
+      vec2 p = vec2((px.x - uRes.x * 0.5) / uK + ${(REF.w / 2).toFixed(1)}, (uRes.y - px.y) / uK);
+      vec3 col = BG;
+      // halo azul arriba al centro (medido: hasta ≈ (8, 15, 52) en y = 0, x ≈ 600; se apaga hacia abajo y a los lados)
+      vec2 hq = (p - vec2(590.0, -50.0)) / vec2(340.0, 200.0);
+      float halo = exp(-dot(hq, hq) * 1.4);
+      vec2 cq = (p - vec2(560.0, -380.0)) / 640.0;              // borde del halo: arco claro de (700, 300) a (1150, 0)
+      float arc = exp(-pow((length(cq) - 1.0) / 0.1, 2.0)) * smoothstep(-40.0, 120.0, p.x - 560.0) * smoothstep(380.0, 60.0, p.y);
+      col += vec3(0.0, 7.0, 17.0) / 255.0 * halo + vec3(0.0, 2.0, 5.0) / 255.0 * arc;
+
+      float front = 0.0;
+      for (int i = 0; i < 2; i++) {
+        vec4 G = uG[i];
+        vec2 q = (p - G.xy) / G.z; q.y = -q.y;
+        float rr = dot(q, q);
+        if (rr >= 1.02) continue;
+        float z = sqrt(max(0.0, 1.0 - rr));
+        // sombreado: el limbo de arriba-derecha brilla; la izquierda queda en penumbra
+        vec2 qd = normalize(q + 1e-5);
+        float lit = clamp(dot(qd, uL) * 0.5 + 0.5, 0.0, 1.0);
+        float limb = pow(1.0 - z, 2.0);
+        float shade = mix(0.4, 1.0, lit) * (0.5 + 0.7 * (1.0 - z));   // el centro de la cara queda oscuro
+        // el limbo se enciende también sobre el océano: arco claro de arriba a la derecha (más fuerte cerca del borde)
+        float rim = pow(1.0 - z, 3.0) * pow(lit, 1.8) * G.w * 1.3 + pow(limb, 1.5) * pow(lit, 1.8) * G.w * 0.3;
+        float edge = 1.0 - smoothstep(0.985, 1.01, sqrt(rr));
+        vec2 f = dots(vec3(q, z), i, G.z), b = dots(vec3(q, -z), i, G.z);
+        float fA = f.x * (f.y * shade + rim);
+        float bA = b.x * b.y * uP2[i].x * mix(0.2, 1.0, lit) * (1.0 - 0.7 * limb);
+        float a = (fA + bA) * edge;
+        if (i == 0) a *= 1.0 - 0.85 * front;                  // el globo delantero tapa en parte al trasero
+        if (i == 1) front = 1.0;
+        col += GREEN * min(a, 0.85);                          // tope medido: el limbo más vivo ≈ (30, 72, 84)
+      }
+      col = BG + (col - BG) * uDim;
+      col += (fract(sin(dot(px, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;   // tramado contra bandas
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+});
+// el globo trasero se evalúa antes que el delantero: necesito saber si el píxel cae en el delantero
+bgMat.fragmentShader = bgMat.fragmentShader.replace('float front = 0.0;', `float front = step(length((p - uG[1].xy) / uG[1].z), 1.0);`).replace('if (i == 1) front = 1.0;', '');
+const bg = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), bgMat); bg.frustumCulled = false; bg.renderOrder = 0; scene.add(bg);
+
+// ---------- Movimiento de cámara: todo sube con paralaje ----------
+// Medido en el original (px/s durante la ida): "354" central (−2, −50), "345" (−12, −28), "567" izq. (−5, −40),
+// panel de código G (−15, −30), "354" der. (−5, −17). Profundidad z: 1 = cerca (rápido), 0.3 = lejos (lento).
+const vel = (z) => [-(3 + 9 * rnd()) * z * SPEED, -(14 + 38 * z) * SPEED];
+
+// ---------- Texturas de texto (canvas 2D, se dibujan una sola vez) ----------
+const MONO = (px) => `${px}px Consolas, "Lucida Console", monospace`;
+const BOLD = (px) => `bold ${px}px Bahnschrift, "Segoe UI", Arial, sans-serif`;
+function makeTex(w, h, draw) {
+  const c = document.createElement('canvas'); c.width = Math.ceil(w); c.height = Math.ceil(h);
+  const g = c.getContext('2d'); g.fillStyle = '#fff'; g.textBaseline = 'top'; draw(g, c);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.NoColorSpace; t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter;
+  return t;
+}
+const spriteMat = (tex, tint, blur) => /* desenfoque = sesgo de mipmap: da el mosaico de bloques del original */ new THREE.ShaderMaterial({
+  uniforms: { uTex: { value: tex }, uTint: { value: new THREE.Color(...tint.map((v) => v / 255)) }, uA: { value: 0 }, uBias: { value: blur }, uDim: { value: DIM } },
+  transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending,
+  vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `uniform sampler2D uTex; uniform vec3 uTint; uniform float uA, uBias, uDim; varying vec2 vUv;
+    void main() { float a = texture(uTex, vUv, uBias).a; gl_FragColor = vec4(uTint * a * uA * uDim, 1.0); }`,
+});
+const SPRITES = [];
+// el: { x, y, z (profundidad), t0 (momento en que se mide x, y en el original, s), life (s de τ a cada lado), a, w, h, tex, tint, blur }
+const tauAt = (t) => (t <= 0 ? t * 2 : t > 4.5 ? 99 : 4 * hEase(Math.min(1, t / 4)));   // segundo del original (ida) -> τ
+// el: { x, y (centro en el segundo t0), t0, tIn, tOut (aparece / se va, s del original), fade: [entrada, salida], a, w, h, tex, tint, blur, v | z }
+function addSprite(el) {
+  const [vx, vy] = el.v || vel(el.z);
+  const tau0 = tauAt(el.t0), tauIn = tauAt(el.tIn), tauOut = tauAt(el.tOut), fade = el.fade || [0.4, 0.4];
+  Object.assign(el, { tauIn, tauOut, fade });
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(el.w, el.h), spriteMat(el.tex, el.tint, el.blur));
+  m.renderOrder = 2 + (el.order || 0); m.frustumCulled = false; scene.add(m);
+  SPRITES.push({ ...el, vx, vy, tau0, m });
+}
+
+// ---------- Números de tres cifras (seguidos cuadro a cuadro en ref/) ----------
+// [texto, x, y (centro, en el segundo t0), px de fuente, brillo, t0, vx, vy (px/s), aparece, se va (s del original, ida)]
+// opcional: [..., texto2, cambio]: el número cambia de cifras en ese segundo (en el original "345" pasa a "567", etc.)
+// Velocidades medidas: "567" izq. (−8, −39), "354" central (−2, −50), "345" (−12, −28), "354" der. (−6, −17), "635" (+11, −25).
+const NUM_COL = [10, 54, 120];                             // aporte sobre el fondo: pico medido ≈ (17, 62, 152)
+const NUMS = [
+  ['345', 252, 304, 21, 1, 1, -8, -39, -1, 3.6, '567', 0.6],
+  ['354', 735, 285, 23, 1, 2, -2, -50, 0.8, 9, '324', 3.5],
+  ['324', 746, 420, 18, 1, 2, -12, -28, 0.5, 9, '345', 1.5],
+  ['758', 754, 368, 10, 0.9, 2, -8, -16, 1.2, 9],
+  ['879', 909, 92, 10, 0.85, 1, 3, -16, -1, 2.7],
+  ['354', 1105, 88, 10, 0.85, 3, -6, -17, 1.0, 9],
+  ['345', 1105, 202, 12, 0.8, 2, 1, -13, 1.4, 9, '567', 2.6],
+  ['635', 805, 211, 13, 0.9, 0, 11, -25, -1, 2.6],
+  ['635', 988, 226, 13, 0.9, 0, 7, -15, -1, 1.5],
+  ['758', 622, 241, 10, 0.75, 1, 9, -20, -1, 2.9, '635', 1.4],
+  ['324', 566, 55, 14, 0.6, 3, -10, -25, 1.4, 9, '345', 3.5],
+  ['324', 462, 328, 13, 1, 0, -7, -28, -1, 1.3],
+  ['324', 385, 389, 10, 0.9, 0, 4, -12, -1, 1.0],
+  ['635', 300, 50, 20, 0.55, 0, -4, -12, -1, 0.8],
+  ['567', 450, 42, 13, 0.9, 0, -10, -20, -1, 1.5],
+  ['758', 488, 79, 10, 0.85, 0, 2, -11, -1, 1.6],
+  ['635', 598, 58, 9, 0.7, 0, -3, -20, -1, 1.4],
+  ['567', 1195, 30, 13, 0.85, 0, 0, -16, -1, 1.2],
+  ['345', 1160, 139, 15, 0.45, 0, 0, -12, -1, 0.9],
+  ['345', 10, 287, 11, 0.5, 0, -4, -10, -1, 0.5],
+  ['635', 941, 439, 9, 0.8, 0, -3, -15, -1, 1.6],
+  ['567', 762, 386, 10, 0.75, 1, -4, -20, 0.6, 1.8],
+  ['879', 727, 465, 9, 0.8, 2, -4, -12, 1.5, 9, '354', 3.6],
+  ['758', 228, 313, 14, 1, 4, -3, -30, 3.3, 9],
+  ['635', 996, 215, 9, 0.8, 4, 0, -12, 3.0, 9],
+  ['758', 745, 352, 9, 0.85, 3, -8, -17, 2.5, 9],
+  ['879', 878, 395, 9, 0.8, 3, -8, -16, 2.6, 9, '354', 3.5],
+  ['345', 805, 452, 9, 0.8, 3, 0, -25, 2.6, 9],
+  ['879', 1140, 335, 8, 0.7, 3, 0, -16, 2.8, 9],
+  ['635', 633, 220, 10, 0.9, 2, -7, -25, 1.6, 2.8],
+  ['354', 912, 278, 8, 0.5, 2, -3, -14, 1.5, 3],
+];
+for (const [s, x, y, px, a, t0, vx, vy, tIn, tOut, s2, tSw] of NUMS) {
+  const S = 3, w = px * 2.1 + 6, h = px * 1.3 + 4;
+  const tex = (str) => makeTex(w * S, h * S, (g) => { g.font = BOLD(px * S); g.textAlign = 'center'; g.fillText(str, w * S / 2, 2 * S); });
+  const base = { kind: 'num', x, y, t0, a, w, h, tint: NUM_COL, blur: px < 11 ? 0.3 : 0, v: [vx * SPEED, vy * SPEED] };
+  if (s2) {
+    addSprite({ ...base, a: a * (s === '345' && x < 300 ? 0.6 : 1), tex: tex(s), tIn, tOut: tSw, fade: [0.4, 0.08] });
+    addSprite({ ...base, tex: tex(s2), tIn: tSw, tOut, fade: [0.08, 0.4] });
+  } else addSprite({ ...base, tex: tex(s), tIn, tOut });
+}
+
+// ---------- Paneles de datos ----------
+const r3 = (a, b, d = 3) => range(a, b).toFixed(d);
+const gcode = (i) => `G1 X${r3(60, 86)} Y${r3(46, 47.4, 3)} E0.${String(29713 + i * 2600 + Math.floor(rnd() * 300)).padStart(5, '0')}`;
+const hexrow = () => Array.from({ length: 5 + Math.floor(rnd() * 3) }, () => pick(['21', '3B', '0E', '9.1', '07.3', 'A4', '7.0', '1.37', 'F2', '5C', '88', '0.4'])).join(' ');
+const logrow = () => pick(['fillcolor 0x4f23a1', 'value thresh 0.73', 'struct node[12]', 'callback(dispatch)', 'id 0x0094 :: map', 'return buffer.slice', 'set alpha 0.25', 'loop i < count', 'load reg 0x3F', 'out stream 7.21']).slice(0, 8 + Math.floor(rnd() * 12));
+function panelTex(type, w, h, fs) {
+  const S = 2;
+  return makeTex(w * S, h * S, (g) => {
+    g.font = MONO(fs * S); const lh = fs * 1.3 * S; const rows = Math.floor(h * S / lh);
+    const sx = type === 'gcode' ? 1.45 : 1; g.scale(sx, 1);                 // el código G del original es de letra ancha
+    for (let i = 0; i < rows; i++) {
+      const s = type === 'gcode' ? gcode(i) : type === 'log' ? logrow() : hexrow();
+      g.globalAlpha = type === 'gcode' ? 0.85 + 0.15 * rnd() : 0.55 + 0.45 * rnd(); g.fillText(s, 0, i * lh);
+    }
+    g.globalAlpha = 1;
+    if (type !== 'cols') { const cx = rnd() * w * S * 0.8, cy = Math.floor(rnd() * rows) * lh; g.fillRect(cx, cy, fs * 0.8 * S, lh); }   // cursor
+  });
+}
+// [tipo, x, y (esquina sup. izq.), ancho, alto, px de fuente, brillo, desenfoque (bias de mipmap), z, t0]
+const PANEL_COL = [6, 36, 110];
+const PANELS = [
+  ['cols', 855, 58, 170, 80, 10, 0.45, 2.4, 0.4, 0], ['cols', 930, 175, 100, 65, 7, 0.4, 1.6, 0.4, 0], ['cols', 960, 250, 110, 40, 7, 0.3, 1.8, 0.35, 0],
+  ['cols', 1160, 280, 110, 50, 9, 0.3, 2.4, 0.3, 0], ['cols', 890, 375, 110, 55, 8, 0.32, 2.2, 0.45, 0], ['log', 702, 380, 70, 55, 5, 0.45, 0.3, 0.6, 0],
+  ['cols', 175, 110, 160, 170, 11, 0.32, 2.8, 0.85, 0], ['cols', 530, 240, 95, 50, 9, 0.35, 2.4, 0.6, 0], ['cols', 640, 200, 100, 60, 9, 0.28, 2.4, 0.6, 0],
+  ['cols', 415, 180, 90, 80, 8, 0.32, 2.0, 0.7, 0], ['log', 320, 455, 90, 30, 5, 0.4, 0.5, 0.9, 0], ['cols', 95, 445, 95, 40, 9, 0.3, 2.6, 0.9, 0],
+  ['gcode', 660, 108, 240, 122, 10.3, 0.55, 0, 0.6, 2], ['hex', 920, 95, 105, 120, 5, 0.5, 0.6, 0.4, 2], ['cols', 940, 238, 92, 52, 7, 0.4, 1.4, 0.4, 2],
+  ['cols', 1160, 248, 100, 55, 9, 0.35, 2.2, 0.3, 2], ['log', 212, 148, 90, 68, 5, 0.45, 0.6, 0.85, 2], ['log', 280, 350, 240, 60, 5, 0.42, 0.4, 0.85, 2],
+  ['hex', 600, 430, 100, 48, 5, 0.4, 0.8, 0.6, 2], ['hex', 415, 430, 95, 48, 5, 0.38, 0.9, 0.7, 2], ['log', 705, 330, 70, 80, 5, 0.45, 0.4, 0.65, 2],
+  ['hex', 668, 0, 95, 55, 5, 0.45, 0.4, 0.5, 2], ['cols', 505, 195, 110, 55, 10, 0.3, 2.6, 0.6, 2],
+  ['hex', 905, 48, 105, 62, 5, 0.45, 0.8, 0.4, 4], ['cols', 255, 0, 220, 85, 10, 0.32, 2.6, 0.85, 4], ['hex', 805, 380, 205, 80, 5, 0.3, 1.2, 0.6, 4],
+  ['cols', 650, 290, 100, 60, 9, 0.35, 2.2, 0.6, 4], ['cols', 1090, 230, 85, 45, 8, 0.32, 1.8, 0.35, 4], ['cols', 110, 0, 120, 100, 11, 0.3, 2.8, 0.9, 4],
+  ['cols', 180, 120, 150, 230, 11, 0.32, 2.8, 0.85, 4], ['hex', 1150, 0, 120, 30, 5, 0.4, 0.6, 0.3, 4],
+];
+const NPANELS = Math.round(PANELS.length * Math.max(0, Math.min(1, qn('panels', 1))));
+for (const [type, x, y, w, h, fs, a, blur, z, t0] of PANELS.slice(0, NPANELS)) {
+  const tex = panelTex(type, w, h, fs);
+  const aa = type === 'cols' ? a * 1.45 : a;
+  const life = type === 'gcode' ? 1.7 : 1.4 + rnd() * 1.4;
+  addSprite({ kind: 'panel', x: x + w / 2, y: y + h / 2, z, t0, tIn: type === 'gcode' ? 1.4 : t0 === 0 ? -1 : t0 - life, tOut: type === 'gcode' || t0 === 4 ? 9 : t0 + life, a: aa, v: type === 'gcode' ? [-15 * SPEED, -30 * SPEED] : undefined, w, h, tex, tint: PANEL_COL, blur, order: -1 });
+}
+
+// ---------- Partículas azules, barritas y polvo verde ----------
+const NP = Math.round(150 * qn('particles', 1));
+const PART = [];
+for (let i = 0; i < NP; i++) {
+  const kind = i % 11 === 0 ? 'bar' : i % 3 === 1 ? 'green' : 'dot';
+  const z = range(0.25, 1);
+  // el polvo verde se junta sobre los globos; las partículas azules cubren todo, menos densas a la izquierda
+  const x = kind === 'green' ? range(60, 760) : Math.pow(rnd(), 0.8) * 1340 - 20;
+  const y = range(-10, REF.h + 160 * z);
+  const [vx, vy] = vel(z);
+  PART.push({ x, y, vx, vy, z, kind, size: kind === 'bar' ? range(4, 7) : kind === 'green' ? range(1.2, 2.2) : range(1.6, 3.8), a: range(0.35, 1), tw: range(0, 6.28), s: rnd() * 8, life: range(2, 6) });
+}
+const pGeo = new THREE.BufferGeometry();
+pGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(NP * 3), 3));
+pGeo.setAttribute('aSize', new THREE.BufferAttribute(new Float32Array(NP), 1));
+pGeo.setAttribute('aA', new THREE.BufferAttribute(new Float32Array(NP), 1));
+pGeo.setAttribute('aKind', new THREE.BufferAttribute(new Float32Array(PART.map((p) => (p.kind === 'bar' ? 1 : p.kind === 'green' ? 2 : 0))), 1));
+const pMat = new THREE.ShaderMaterial({
+  uniforms: { uK: { value: 1 }, uDim: { value: DIM } }, transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending,
+  vertexShader: `uniform float uK; attribute float aSize, aA, aKind; varying float vA, vKind;
+    void main() { vA = aA; vKind = aKind; gl_PointSize = aSize * uK * 2.0; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `uniform float uDim; varying float vA, vKind;
+    void main() {
+      vec2 c = gl_PointCoord - 0.5; float a;
+      if (vKind > 0.5 && vKind < 1.5) { a = (1.0 - smoothstep(0.12, 0.2, abs(c.x))) * (1.0 - smoothstep(0.42, 0.5, abs(c.y))); }   // barrita vertical
+      else { float d = length(c) * 2.0; a = (1.0 - smoothstep(0.35, 0.55, d)) + exp(-d * d * 6.0) * 0.35; }
+      vec3 col = vKind > 1.5 ? vec3(16.0, 56.0, 40.0) : vKind > 0.5 ? vec3(4.0, 40.0, 130.0) : vec3(16.0, 42.0, 112.0);
+      gl_FragColor = vec4(col / 255.0 * a * vA * uDim, 1.0);
+    }`,
+});
+const points = new THREE.Points(pGeo, pMat); points.frustumCulled = false; points.renderOrder = 5; scene.add(points);
+
+// ---------- Red de nodos verde (plexo) entre los globos ----------
+// Zonas medidas: arriba entre globos (280–560, 0–60), centro (440–540, 180–290), derecha del globo trasero (680–770, 20–170).
+const ZONES = [[270, -40, 300, 110, 30], [430, 170, 150, 140, 22], [660, 10, 120, 170, 12], [470, 300, 80, 60, 5]];
+const NODES = [];
+for (const [x0, y0, w, h, n] of ZONES) for (let i = 0; i < n; i++) NODES.push({ x: x0 + rnd() * w, y: y0 + rnd() * h, ph: rnd() * 6.28 });
+const EDGES = [];
+NODES.forEach((a, i) => NODES.forEach((b, j) => { if (j > i && Math.hypot(a.x - b.x, a.y - b.y) < 46 && rnd() < 0.75) EDGES.push([i, j]); }));
+const PLX_V = [-4 * SPEED, -24 * SPEED];
+const eGeo = new THREE.BufferGeometry();
+eGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(EDGES.length * 6), 3));
+const eMat = new THREE.LineBasicMaterial({ color: new THREE.Color(3 / 255 * DIM, 14 / 255 * DIM, 10 / 255 * DIM), transparent: true, blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false });
+const edges = new THREE.LineSegments(eGeo, eMat); edges.frustumCulled = false; edges.renderOrder = 1; scene.add(edges);
+const nGeo = new THREE.BufferGeometry();
+nGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(NODES.length * 3), 3));
+nGeo.setAttribute('aSize', new THREE.BufferAttribute(new Float32Array(NODES.map(() => range(1.2, 2.2))), 1));
+nGeo.setAttribute('aA', new THREE.BufferAttribute(new Float32Array(NODES.map(() => range(0.3, 0.7))), 1));
+nGeo.setAttribute('aKind', new THREE.BufferAttribute(new Float32Array(NODES.length).fill(2), 1));
+const nodes = new THREE.Points(nGeo, pMat); nodes.frustumCulled = false; nodes.renderOrder = 1; scene.add(nodes);
+
+// ---------- Tiempo ----------
+const lerp = (a, b, k) => a + (b - a) * k;
+const smooth = (e0, e1, x) => { const k = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return k * k * (3 - 2 * k); };
+function seek(sec) {
+  const tau = tauOf(sec), k = tau / TAU_MAX;
+  // luz de los globos: de arriba-derecha (t = 0) a la derecha (t = 4), como el limbo encendido del original
+  const la = (62 - 40 * k) * Math.PI / 180; U.uL.value.set(Math.cos(la), Math.sin(la));
+  GLOBES.forEach((g, i) => {
+    U.uG.value[i].set(lerp(g.cx[0], g.cx[1], k), lerp(g.cy[0], g.cy[1], k), lerp(g.r[0], g.r[1], k), lerp(g.rim[0], g.rim[1], k));
+    U.uRot.value[i].set(lerp(g.lon[0], g.lon[0] + (g.lon[1] - g.lon[0]) * SPIN, k) * Math.PI / 180, lerp(g.lat[0], g.lat[1], k) * Math.PI / 180);
+  });
+  for (const s of SPRITES) {
+    const d = tau - s.tau0;
+    // visible entre tauIn y tauOut, con fundidos; un parpadeo corto mientras aparece o se va (como en el original)
+    const vis = smooth(s.tauIn - s.fade[0], s.tauIn, tau) * (1 - smooth(s.tauOut, s.tauOut + s.fade[1], tau));
+    const flick = vis > 0 && vis < 1 ? 0.6 + 0.4 * Math.sign(Math.sin((d + s.x) * 37)) : 1;
+    s.m.material.uniforms.uA.value = s.a * vis * flick;
+    s.m.visible = vis > 0;
+    s.m.position.set(s.x + s.vx * d, -(s.y + s.vy * d), 0);
+  }
+  const P = pGeo.attributes.position.array, A = pGeo.attributes.aA.array, SZ = pGeo.attributes.aSize.array;
+  PART.forEach((p, i) => {
+    P[i * 3] = p.x + p.vx * tau; P[i * 3 + 1] = -(p.y + p.vy * tau);
+    const tw = 0.75 + 0.25 * Math.sin(p.tw + tau * 2.2);
+    const lt = ((tau - p.s) % 8 + 8) % 8;                  // algunas se prenden y apagan
+    A[i] = p.a * tw * (p.kind === 'bar' ? Math.min(1, lt / 0.4) * (1 - smooth(p.life - 0.4, p.life, lt)) : 1);
+    SZ[i] = p.size;
+  });
+  pGeo.attributes.position.needsUpdate = true; pGeo.attributes.aA.needsUpdate = true; pGeo.attributes.aSize.needsUpdate = true;
+  const NP2 = nGeo.attributes.position.array, E = eGeo.attributes.position.array;
+  const pos = NODES.map((n) => [n.x + PLX_V[0] * tau + 3 * Math.sin(n.ph + tau), n.y + PLX_V[1] * tau + 3 * Math.cos(n.ph + tau * 0.8)]);
+  pos.forEach(([x, y], i) => NP2.set([x, -y, 0], i * 3));
+  EDGES.forEach(([a, b], i) => E.set([pos[a][0], -pos[a][1], 0, pos[b][0], -pos[b][1], 0], i * 6));
+  nGeo.attributes.position.needsUpdate = true; eGeo.attributes.position.needsUpdate = true;
+  renderer.render(scene, camera);
+}
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false);
+  const buf = renderer.getDrawingBufferSize(new THREE.Vector2());
+  U.uRes.value.copy(buf); U.uK.value = buf.y / REF.h; pMat.uniforms.uK.value = buf.y / REF.h;
+  const vw = REF.h * w / h;                               // se escala por altura; en pantallas más angostas se recortan los lados
+  camera.left = REF.w / 2 - vw / 2; camera.right = REF.w / 2 + vw / 2; camera.top = 0; camera.bottom = -REF.h;
+  camera.updateProjectionMatrix();
+}
+
+resize();
+let lastT = qn('t', 0);
+addEventListener('resize', () => { resize(); seek(lastT); });
+window.DUR = DUR;
+window.seek = (s) => { lastT = s; seek(s); };
+window.stats = { numbers: NUMS.length, panels: NPANELS, particles: NP, nodes: NODES.length, edges: EDGES.length };
+window.seek(lastT);
+if (Q.has('play')) {
+  const t0 = performance.now() - lastT * 1000;
+  const loop = (now) => { window.seek(((now - t0) / 1000) % DUR); requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>

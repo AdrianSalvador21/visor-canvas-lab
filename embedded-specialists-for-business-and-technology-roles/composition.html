@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Racks en Bokeh</title>
+<!--
+  Réplica del banner "Embedded Specialists For Business And Technology Roles" (ref/: cuadros del video original de 8 s, 1302×478).
+  Es la toma muy desenfocada de dos racks de servidores, uno a cada lado, con el centro vacío y oscuro para el texto:
+  bandas verticales curvas (los parantes de los racks), huecos oscuros, dos barras de LED horizontales y luces de los
+  equipos que, desenfocadas, se ven como bokeh hexagonal (hexágonos de lados planos arriba y abajo, de a dos superpuestos).
+  La cámara está quieta: lo que se mueve es el titileo de las luces (tramos de las barras y bokeh que se prenden y apagan).
+
+  El original es un boomerang: avanza 4 s y vuelve al revés (el cuadro t es igual al 8 − t). Además repite un cuadro
+  de cada 6 (25 cuadros distintos por segundo en un video de 30). La réplica hace las dos cosas.
+
+  Cómo está hecho (un solo shader de pantalla completa, en px del cuadro de referencia, y en "exceso de azul" sobre el fondo):
+    - base fija hecha a mano (degradado de arriba, bandas curvas, hueco oscuro): modelo.mjs, repetida aquí en GLSL;
+    - dos barras de LED: franjas de bordes nítidos cuya intensidad a lo largo de x se midió cada 5 px y cada 2 cuadros;
+    - 10 bokeh nítidos (hexágonos dobles) en sus posiciones, con su encendido medido;
+    - resplandor: rejilla de gaussianas (cada 12 px, σ 7.5) con amplitudes ajustadas al original por mínimos cuadrados
+      cada 2 cuadros; reproduce el brillo desenfocado, los destellos diagonales y su ritmo;
+    - textura de bokeh: el resplandor se multiplica por un patrón fijo de hexágonos suaves (sin cambiar su brillo medio);
+    - el color sale de una tabla medida azul -> (r, g) (más cian cuanto más claro); barras y bokeh nítidos, más blancos.
+  Las amplitudes están en medidas.js (generado por medir.mjs a partir del video). El color se usa tal cual (sin gestión de color).
+
+  Parámetros: ?play · ?t=2 · ?dim=1 (intensidad de las luces sobre el fondo) · ?step=1 (0 = movimiento continuo, sin
+              repetir cuadros) · ?glow=1 (0 = sin el resplandor) · ?bars=1 (0 = sin barras) · ?hex=1 (0 = sin bokeh nítidos)
+              ?tex=0.15 (grano de bokeh del resplandor, 0 = liso) · ?seed=11 (semilla de la textura)
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: rgb(8, 12, 41); overflow: hidden; }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+</style>
+<script type="importmap">{ "imports": { "three": "./node_modules/three/build/three.module.js" } }</script>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<script type="module">
+import * as THREE from 'three';
+import { REF, NT, TS, E, hexK, mulberry32, BARS, NB, BSTEP, BH, HEXES, HOFF, GL, GOFF, GSC, COL_BAR, COL_HEX } from './modelo.mjs';
+import { MEDIDAS } from './medidas.js';
+THREE.ColorManagement.enabled = false;                    // los colores medidos se usan tal cual
+
+const Q = new URLSearchParams(location.search);
+const qn = (k, d) => (Q.has(k) ? Number(Q.get(k)) : d);
+const DUR = 8, HALF = 4, FPS = 30;
+const STEP = qn('step', 1) !== 0;
+
+// ---------- Datos medidos ----------
+const bytes = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+const dataTex = (arr, w, h, format) => {
+  const t = new THREE.DataTexture(arr, w, h, format, THREE.UnsignedByteType);
+  t.minFilter = t.magFilter = THREE.NearestFilter; t.generateMipmaps = false; t.unpackAlignment = 1; t.needsUpdate = true;
+  return t;
+};
+const tGl = dataTex(bytes(MEDIDAS.gl), GL.nc, GL.nr * NT, THREE.RedFormat);           // fila = (muestra, fila de la rejilla)
+const tBar = dataTex(bytes(MEDIDAS.bars), NB, NT * 2, THREE.RedFormat);
+const tHex = dataTex(bytes(MEDIDAS.hex), HEXES.length, NT, THREE.RedFormat);
+const tLut = dataTex(bytes(MEDIDAS.lut), 256, 1, THREE.RGBAFormat);
+
+// ---------- Textura de bokeh: hexágonos fijos (los LED no se mueven) que dan grano al resplandor ----------
+// Una celda de 44×38 px por hexágono doble, con corrimiento, tamaño y peso al azar (con semilla). La textura multiplica
+// al resplandor sin cambiar su brillo medio: resplandor × (1 + tex · (patrón / media − 1)).
+const TXE = 5;                                             // borde suave de los hexágonos de la textura
+const TX = { dx: 44, dy: 38, ox: -44, oy: -38, nc: Math.ceil(REF.w / 44) + 3, nr: Math.ceil(REF.h / 38) + 3 };
+const txData = (() => {
+  const r = mulberry32(qn('seed', 11)), out = new Uint8Array(TX.nc * TX.nr * 4);
+  for (let k = 0; k < TX.nc * TX.nr; k++) out.set([Math.round(r() * 255), Math.round(r() * 255), Math.round(r() * 255), Math.round(r() * 255)], k * 4);
+  return out;
+})();
+const txCell = (i, j) => {                                 // centro, radio y peso del hexágono de la celda (i, j)
+  const k = (j * TX.nc + i) * 4, v = (q) => txData[k + q] / 255;
+  return [TX.ox + i * TX.dx + (v(0) - 0.5) * 24, TX.oy + j * TX.dy + (v(1) - 0.5) * 24, 20 + 8 * v(2), 0.15 + 0.85 * v(3) * v(3)];
+};
+const TXM = (() => {                                       // media del patrón en el cuadro
+  let s = 0, n = 0;
+  for (let y = 1; y < REF.h; y += 4) for (let x = 1; x < REF.w; x += 4) {
+    const i0 = Math.round((x - TX.ox) / TX.dx), j0 = Math.round((y - TX.oy) / TX.dy);
+    for (let j = j0 - 2; j <= j0 + 2; j++) for (let i = i0 - 2; i <= i0 + 2; i++) {
+      if (i < 0 || j < 0 || i >= TX.nc || j >= TX.nr) continue;
+      const [cx, cy, R, w] = txCell(i, j), o = HOFF * R / 26;
+      s += w * (hexK(x - cx - o, y - cy, R, TXE) + hexK(x - cx + o, y - cy, R, TXE));
+    }
+    n++;
+  }
+  return s / n;
+})();
+const tTx = dataTex(txData, TX.nc, TX.nr, THREE.RGBAFormat);
+
+// ---------- Renderer ----------
+const canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, preserveDrawingBuffer: !Q.has('play') });
+renderer.setPixelRatio(Q.has('play') ? Math.min(2, devicePixelRatio) : 1);
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+const scene = new THREE.Scene();
+const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -1, 1);
+
+const f1 = (v) => Number(v).toFixed(4);
+const U = {
+  uTau: { value: 0 }, uK: { value: 1 }, uRes: { value: new THREE.Vector2(1, 1) }, uDim: { value: qn('dim', 1) },
+  uOn: { value: new THREE.Vector3(qn('glow', 1), qn('bars', 1), qn('hex', 1)) },
+  tGl: { value: tGl }, tBar: { value: tBar }, tHex: { value: tHex }, tLut: { value: tLut }, tTx: { value: tTx }, uTex: { value: qn('tex', 0.15) },
+};
+const mat = new THREE.ShaderMaterial({
+  uniforms: U, depthTest: false, depthWrite: false,
+  vertexShader: `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: `
+    precision highp float;
+    uniform float uTau, uK, uDim, uTex;
+    uniform vec2 uRes;
+    uniform vec3 uOn;
+    uniform sampler2D tGl, tBar, tHex, tLut, tTx;
+    const float E = ${f1(E)}, BG_BLUE = 41.0;
+    const int NT = ${NT}, NC = ${GL.nc}, NR = ${GL.nr}, NB = ${NB};
+    const float GD = ${f1(GL.d)}, GS = ${f1(GL.sigma)};
+    const vec2 GO = vec2(${f1(GL.ox)}, ${f1(GL.oy)});
+
+    float hexK(vec2 d, float R, float e) {
+      vec2 a = abs(d);
+      float h = max(a.y, a.x * 0.8660254 + a.y * 0.5), ap = R * 0.8660254;
+      return 1.0 - smoothstep(ap - e, ap + e, h);
+    }
+    // base fija (igual que base() en modelo.mjs)
+    float baseD(vec2 p) {
+      float d = 12.5 * exp(-p.y / 80.0) * (1.0 - 0.55 * smoothstep(1000.0, 1150.0, p.x));
+      float cL = 312.0 - 0.0002 * pow(p.y - 240.0, 2.0), cR = 995.0 + 0.00055 * pow(p.y - 200.0, 2.0);
+      d += 5.0 * exp(-pow((p.x - cL) / 14.0, 2.0));
+      d += 15.0 * exp(-pow((p.x - cR) / 15.0, 2.0));
+      d -= 4.0 * smoothstep(105.0, 135.0, p.x) * (1.0 - smoothstep(215.0, 245.0, p.x)) * smoothstep(275.0, 300.0, p.y) * (1.0 - smoothstep(410.0, 440.0, p.y));
+      return d;
+    }
+
+    void main() {
+      vec2 px = gl_FragCoord.xy;
+      vec2 p = vec2((px.x - uRes.x * 0.5) / uK + ${f1(REF.w / 2)}, (uRes.y - px.y) / uK);
+      // muestra de tiempo (15 por segundo, interpolada)
+      float s = clamp(uTau * ${f1(TS)}, 0.0, float(NT - 1));
+      int s0 = int(floor(s)), s1 = min(s0 + 1, NT - 1);
+      float fs = s - float(s0);
+      float d = baseD(p), dGlow = 0.0, dBar = 0.0, dHex = 0.0;
+
+      // resplandor desenfocado: rejilla de gaussianas con signo
+      if (uOn.x > 0.0) {
+        ivec2 c0 = ivec2(floor((p - GO) / GD + 0.5));
+        for (int dj = -2; dj <= 2; dj++) for (int di = -2; di <= 2; di++) {
+          ivec2 c = c0 + ivec2(di, dj);
+          if (c.x < 0 || c.y < 0 || c.x >= NC || c.y >= NR) continue;
+          vec2 q = p - (GO + vec2(c) * GD);
+          float r2 = dot(q, q);
+          if (r2 > 576.0) continue;
+          float v = mix(texelFetch(tGl, ivec2(c.x, s0 * NR + c.y), 0).r, texelFetch(tGl, ivec2(c.x, s1 * NR + c.y), 0).r, fs) * 255.0;
+          dGlow += (v - ${f1(GOFF)}) / ${f1(GSC)} * exp(-r2 / (2.0 * GS * GS)) * uOn.x;
+        }
+      }
+      // textura de bokeh sobre el resplandor
+      if (uTex > 0.0 && dGlow > 0.0) {
+        float pat = 0.0;
+        ivec2 c0 = ivec2(floor((p - vec2(${f1(TX.ox)}, ${f1(TX.oy)})) / vec2(${f1(TX.dx)}, ${f1(TX.dy)}) + 0.5));
+        for (int dj = -2; dj <= 2; dj++) for (int di = -2; di <= 2; di++) {
+          ivec2 c = c0 + ivec2(di, dj);
+          if (c.x < 0 || c.y < 0 || c.x >= ${TX.nc} || c.y >= ${TX.nr}) continue;
+          vec4 v = texelFetch(tTx, c, 0);
+          vec2 cc = vec2(${f1(TX.ox)}, ${f1(TX.oy)}) + vec2(c) * vec2(${f1(TX.dx)}, ${f1(TX.dy)}) + (v.xy - 0.5) * 24.0;
+          float R = 20.0 + 8.0 * v.z, o = ${f1(HOFF)} * R / 26.0;
+          vec2 q = p - cc;
+          if (abs(q.x) > R + o + 3.0 || abs(q.y) > R) continue;
+          pat += (0.15 + 0.85 * v.w * v.w) * (hexK(q - vec2(o, 0.0), R, ${f1(TXE)}) + hexK(q + vec2(o, 0.0), R, ${f1(TXE)}));
+        }
+        dGlow *= 1.0 + uTex * (pat / ${f1(TXM)} - 1.0);
+      }
+      d += dGlow;
+      // barras de LED: cadenas de hexágonos
+      if (uOn.y > 0.0) {
+        ${BARS.map((b, bi) => `
+        if (abs(p.y - ${f1(b.y)}) < ${f1(BH + 3)}) {
+          float fx = (p.x - ${f1(b.x0)}) / ${f1(BSTEP)};
+          int k = int(floor(fx));
+          float t = fx - float(k), v = 0.0;
+          for (int q = 0; q < 2; q++) {
+            int kq = k + q;
+            if (kq < 0 || kq >= NB) continue;
+            float a = mix(texelFetch(tBar, ivec2(kq, s0 * 2 + ${bi}), 0).r, texelFetch(tBar, ivec2(kq, s1 * 2 + ${bi}), 0).r, fs) * 127.5;
+            v += a * (q == 0 ? 1.0 - t : t);
+          }
+          dBar += v * (1.0 - smoothstep(${f1(BH)} - E, ${f1(BH)} + E, abs(p.y - ${f1(b.y)}))) * uOn.y;
+        }`).join('')}
+      }
+      // bokeh nítidos (dos hexágonos superpuestos cada uno)
+      if (uOn.z > 0.0) {
+        ${HEXES.map((b, hi) => `
+        if (abs(p.x - ${f1(b.x)}) < ${f1(b.R + HOFF + 4)} && abs(p.y - ${f1(b.y)}) < ${f1(b.R)}) {
+          float a = mix(texelFetch(tHex, ivec2(${hi}, s0), 0).r, texelFetch(tHex, ivec2(${hi}, s1), 0).r, fs) * 127.5;
+          dHex += a * (hexK(p - vec2(${f1(b.x - HOFF)}, ${f1(b.y)}), ${f1(b.R)}, E) + hexK(p - vec2(${f1(b.x + HOFF)}, ${f1(b.y)}), ${f1(b.R)}, E)) * uOn.z;
+        }`).join('')}
+      }
+
+      // color: tabla medida azul -> (r, g), interpolada
+      float blue = clamp(BG_BLUE + d * uDim, 0.0, 255.0);
+      float b0 = floor(blue);
+      vec3 col = mix(texelFetch(tLut, ivec2(int(b0), 0), 0).rgb, texelFetch(tLut, ivec2(min(int(b0) + 1, 255), 0), 0).rgb, blue - b0);
+      // las barras y los bokeh nítidos son más blancos que el resplandor con el mismo azul (medido: r/b y g/b del aporte)
+      col += (dBar * vec3(${COL_BAR.join(', ')}) + dHex * vec3(${COL_HEX.join(', ')})) * uDim / 255.0;
+      col += (fract(sin(dot(px, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;   // tramado contra bandas
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+});
+const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat); quad.frustumCulled = false; scene.add(quad);
+
+// ---------- Tiempo: boomerang de 4 s de ida, con el cuadro repetido de cada 6 ----------
+function tauOf(sec) {
+  const T = (((sec % DUR) + DUR) % DUR);
+  if (!STEP) return T <= HALF ? T : DUR - T;
+  let f = Math.floor(T * FPS + 1e-4);                     // cuadro de 30 fps
+  // el original repite un cuadro de cada 6: a la ida el 6k en el 6k + 1; a la vuelta, el 6k + 4 en el 6k + 5
+  if (f <= HALF * FPS) { if (f % 6 === 1) f -= 1; return f / FPS; }
+  if (f % 6 === 5) f -= 1;
+  return (DUR * FPS - f) / FPS;                            // la vuelta muestra la ida al revés
+}
+function seek(sec) { U.uTau.value = tauOf(sec); renderer.render(scene, camera); }
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false);
+  const buf = renderer.getDrawingBufferSize(new THREE.Vector2());
+  U.uRes.value.copy(buf); U.uK.value = buf.y / REF.h;     // se escala por altura y se centra
+}
+
+resize();
+let lastT = qn('t', 0);
+addEventListener('resize', () => { resize(); seek(lastT); });
+window.DUR = DUR;
+window.seek = (s) => { lastT = s; seek(s); };
+window.stats = { muestras: NT, gaussianas: GL.nc * GL.nr, barras: BARS.length, bokeh: HEXES.length, step: STEP };
+window.seek(lastT);
+if (Q.has('play')) {
+  const t0 = performance.now() - lastT * 1000;
+  const loop = (now) => { window.seek(((now - t0) / 1000) % DUR); requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>

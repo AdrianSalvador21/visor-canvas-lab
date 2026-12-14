@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Contact Center Plexus</title>
+<!--
+  Réplica del banner "Managed Contact Center Performance And Quality" (ref/: cuadros del video original de 8 s, 1302×478, 30 fps).
+  Una red "plexus" azul cian sobre azul noche: nodos (discos de ~7 px) unidos por líneas finas, repartidos en un volumen
+  con profundidad de campo: los nodos y líneas del plano enfocado quedan nítidos y el resto se vuelve bokeh suave.
+  Dos masas: una a la izquierda (x ≈ 100–600, sobre todo arriba) y otra a la derecha (x ≈ 850–1250, de arriba abajo),
+  con el centro (x ≈ 620–850) casi vacío. Cada nodo deriva a su propia velocidad (mediana ≈ 14 px/s), sobre un giro
+  lento de conjunto (la izquierda baja y la derecha sube).
+  Los 103 nodos y manchas redondas visibles en t = 0 salen de un detector de discos en 5 escalas sobre el cuadro 0 del
+  original (posición, tamaño, brillo y, cuando se pudo seguir hasta el cuadro 12, velocidad); el resto (márgenes, bokeh
+  grande y tenue, puntitos sueltos) se siembra con el mapa de densidad del mismo cuadro. Las líneas unen cada nodo con sus
+  6 vecinos más cercanos en 3D (hasta 170 px) y se desenfocan a lo largo según la profundidad de cada extremo.
+  Nodos y líneas son quads instanciados; la luz se acumula (mezcla aditiva) en un búfer de coma flotante y un pase final
+  la comprime sobre el fondo medido.
+  Loop determinista (window.seek): igual que el original, dos tomas de la misma red, en t y en t − DUR, se funden (curva suave,
+  como un fundido de video sobre la imagen final) entre 2.2 y 5.6 s; en t = DUR solo queda la segunda, idéntica a t = 0.
+  Coordenadas: px del cuadro de referencia, escalado por altura y centrado.
+  Parámetros: ?play · ?t=1 · ?dur=8 · ?seed=3 · ?dim=1 (intensidad) · ?x3 (vista aclarada como ref/*-x3.png)
+              ?speed=1 (multiplica la deriva) · ?blur=1 (desenfoque) · ?lines=1 (brillo de líneas) · ?nodes=1 (brillo de nodos)
+              ?bokeh=1 (cantidad de bokeh extra) · ?k=6 (vecinos por nodo) · ?dust=1 (cantidad de puntitos sueltos) · ?dmax=170 (largo máximo de línea, px)
+              ?zs=0.5 (peso de la profundidad al elegir vecinos) · ?fade=2.2,5.6 (ventana del fundido entre tomas, s)
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: #080a26; overflow: hidden; }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+</style>
+<script type="importmap">{ "imports": { "three": "./node_modules/three/build/three.module.js" } }</script>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<script type="module">
+import * as THREE from 'three';
+THREE.ColorManagement.enabled = false;
+
+// Nodos y manchas redondas detectados en el cuadro 0 del original (detector de discos en 5 escalas): [x, y, radio de la escala
+// (3.5 = nítido … 22 = bokeh grande), pico G sobre el fondo, vx, vy] (px y px/s, seguidos hasta el cuadro 12; vacía si no se pudo).
+// DENS: luz residual (G − 11, fuera de los nodos) del mismo cuadro, rejilla de 27×10 celdas de ~48 px.
+const NODES = [[428,3,3.5,61,18,8],[966,4,3.5,71,,],[1015,13,3.5,64,-25,-2],[989,23,3.5,65,-7,-10],[1239,29,3.5,54,-7,-2],[368,33,3.5,30,,],[530,39,3.5,73,0,5],[375,64,3.5,72,-17,-5],[828,68,3.5,52,15,-22],[424,70,3.5,54,,],[876,127,3.5,52,10,-12],[582,142,3.5,59,23,0],[600,152,3.5,75,,],[1247,164,3.5,57,,],[295,167,3.5,73,0,15],[554,200,3.5,65,15,-15],[907,231,3.5,38,10,3],[369,244,3.5,72,8,30],[38,254,3.5,73,-2,-12],[580,268,3.5,66,15,20],[130,270,3.5,66,,],[1289,296,3.5,54,10,-15],[1015,356,3.5,71,,],[1089,356,3.5,35,,],[399,368,3.5,67,-2,33],[398,372,3.5,70,0,23],[1100,382,3.5,30,-7,-5],[1101,386,3.5,28,-10,-15],[198,388,3.5,64,-20,25],[1121,430,3.5,43,,],[1139,463,3.5,67,,],[67,464,3.5,68,,],[275,474,3.5,64,,],[831,20,6,21,-5,0],[356,27,6,71,-5,-17],[1204,30,6,50,-17,-17],[480,31,6,70,-20,0],[969,32,6,69,-10,-7],[867,36,6,58,,],[603,39,6,31,-7,5],[1220,53,6,55,5,-35],[86,59,6,27,10,28],[397,60,6,69,-15,3],[1041,69,6,69,-7,-30],[455,70,6,65,3,-2],[279,78,6,19,3,15],[473,78,6,70,5,18],[660,79,6,16,-12,23],[460,83,6,66,-2,15],[253,95,6,68,,],[1086,106,6,66,,],[324,113,6,71,10,15],[380,114,6,13,0,13],[290,139,6,68,3,8],[1130,140,6,13,-17,-10],[488,141,6,50,3,5],[1096,144,6,67,,],[1006,147,6,55,10,-17],[1118,152,6,71,,],[1183,158,6,44,,],[268,162,6,61,,],[1165,164,6,69,-12,-10],[13,212,6,63,-10,15],[866,214,6,14,15,5],[406,222,6,14,,],[406,235,6,14,,],[1140,237,6,68,-12,-20],[407,258,6,68,-10,10],[1174,262,6,44,-27,-2],[1058,274,6,71,,],[1164,282,6,15,,],[1148,295,6,54,-30,-5],[1160,328,6,25,13,-17],[855,338,6,63,10,20],[325,362,6,13,,],[1213,377,6,13,10,-22],[439,388,6,66,-2,38],[232,404,6,45,,],[1112,408,6,71,,],[911,412,6,62,13,0],[180,419,6,29,-12,0],[266,423,6,28,,],[1080,425,6,68,,],[137,427,6,27,-7,-2],[893,437,6,16,,],[1134,456,6,74,,],[1111,461,6,45,-5,-10],[178,466,6,16,,],[287,469,6,73,0,3],[217,53,10,25,,],[727,147,10,11,,],[453,193,10,29,,],[1081,221,10,23,-5,-10],[1025,261,10,8,8,-2],[487,301,10,15,10,-10],[1173,389,10,12,,],[1141,429,10,33,,],[1181,435,10,45,,],[567,117,15,22,,],[487,175,15,50,-5,15],[237,201,15,6,,],[1151,395,15,60,,],[715,261,22,10,,]];
+const DENS = [0,0,0,1,7,2,4,5,2,2,2,4,3,1,0,0,1,4,4,3,8,2,1,1,1,3,1,0,2,2,6,9,8,7,6,3,10,3,1,0,2,0,0,0,0,0,3,4,5,0,0,3,6,1,0,1,3,14,8,7,5,3,1,1,2,7,2,0,0,0,0,0,0,0,1,4,3,2,2,1,0,0,0,0,1,2,5,3,1,6,8,6,5,1,0,0,1,0,0,0,1,1,3,6,4,7,2,0,2,0,0,0,1,1,2,2,4,11,6,0,4,0,0,3,1,1,1,1,0,1,6,2,1,0,0,3,0,1,0,0,0,0,1,1,1,2,0,1,2,4,2,0,0,0,0,0,3,3,4,3,0,0,0,0,0,0,0,0,2,1,2,0,2,0,0,0,0,0,0,1,0,0,0,1,1,3,2,0,1,0,0,0,0,0,0,4,0,2,0,0,0,0,0,0,0,0,0,0,0,2,6,4,3,2,1,1,0,1,2,3,3,3,1,1,1,1,0,0,0,0,0,1,0,0,2,4,3,4,7,17,9,0,0,3,2,1,2,0,3,2,0,0,0,0,0,0,0,0,0,0,0,3,4,1,2,5,20,15,0,0];
+
+const Q = new URLSearchParams(location.search);
+const qn = (k, d) => (Q.has(k) ? Number(Q.get(k)) : d);
+const DUR = qn('dur', 8);
+const REF = { w: 1302, h: 478 };
+const SEED = qn('seed', 3);
+const FADE = (Q.get('fade') || '2.2,5.6').split(',').map(Number);   // medido: el p99.9 cae entre ~2.2 y ~5.6 s (mínimo ~3.9 s)
+const SPEED = qn('speed', 1);
+const BLUR = qn('blur', 1);
+const R0 = 3.6;                 // radio de un nodo enfocado (px)
+const KB = 0.06 * BLUR;         // radio de confusión por px de profundidad
+const ZS = qn('zs', 0.5);       // peso de la profundidad al medir distancias entre nodos
+const K = qn('k', 6), DMAX = qn('dmax', 170);
+const KB_LINES = 1;              // vecinos de cada mancha extra (pocas: su bruma de líneas no debe tapar el fondo)
+const MARGIN = 140;
+
+function mulberry32(a) {
+  return () => { a |= 0; a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+const rnd = mulberry32(SEED * 7919 + 13);
+const gauss = () => { const u = Math.max(1e-9, rnd()), v = rnd(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(6.2831853 * v); };
+
+// ---- Composición final: col = BG + MAXC·(1 − exp(−L/MAXC)), con L = intensidad · COL ----------------------
+const BG = [7.2, 10.3, 38.4];                          // fondo medido (moda 8,10,37 · 6,10,39 · 8,12,41)
+const COL = [0.03, 1.0, 1.27];                         // tono de nodos y líneas (Δ sobre el fondo ≈ 0,70,88 en los nodos)
+const MAXC_G = 0.30;                                   // techo del verde sobre el fondo (máximo medido G ≈ 87)
+const MAXC = [0.12, MAXC_G, 0.43];
+// intensidad lineal que reproduce un pico G medido
+const ampOf = (peakG) => { const d = Math.max(0, peakG - BG[1]) / 255; return -MAXC_G * Math.log(1 - Math.min(0.97, d / MAXC_G)); };
+const coc = (z) => Math.min(32, R0 + KB * Math.abs(z));
+
+// Giro de conjunto (ajuste afín de las velocidades medidas): la izquierda baja y la derecha sube.
+const flow = (x, y) => [-3.5 - 0.008 * (y - 239), 3.5 - 0.021 * (x - 651) + 0.017 * (y - 239)];
+const SIG_V = 12;               // dispersión propia de cada nodo (px/s por eje; rms medido ≈ 17 px/s alrededor del ajuste)
+
+const dens = (x, y) => {
+  const gx = Math.min(26, Math.max(0, Math.floor(x / 48.23))), gy = Math.min(9, Math.max(0, Math.floor(y / 47.8)));
+  return DENS[gy * 27 + gx];
+};
+const DMAXD = Math.max(...DENS);
+
+// ---- Nodos: [x, y, z, vx, vy, vz, intensidad] en τ = 0 -------------------------------------------------
+const P = [];
+// radio de confusión según la escala detectada; en la escala 6 hay dos poblaciones (medido): nodos grandes nítidos
+// (pico ≥ 40) y puntitos desenfocados sin líneas propias (pico 13–31)
+const cocOf = (R, v) => (R === 6 ? (v >= 40 ? 4.4 : 7) : { 3.5: R0, 10: 9, 15: 13, 22: 19 }[R]);
+function addNode(x, y, r, amp, vx, vy) {
+  const z = (r - R0) / KB * (rnd() < 0.5 ? -1 : 1);
+  if (vx === undefined) { const f = flow(x, y); vx = f[0] + SIG_V * gauss(); vy = f[1] + SIG_V * gauss(); }
+  P.push([x, y, z, vx, vy, 3 * gauss(), amp]);
+}
+for (const n of NODES) addNode(n[0], n[1], cocOf(n[2], n[3]), ampOf(BG[1] + n[3] * (n[2] >= 10 ? 0.75 : 1)), n[4], n[5]);
+const NDET = P.length;
+// márgenes: la misma mezcla de nodos que en el cuadro, con la densidad del borde más cercano
+const area = REF.w * REF.h, areaM = (REF.w + 2 * MARGIN) * (REF.h + 2 * MARGIN) - area;
+for (let i = 0, want = Math.round(NDET * areaM / area); i < want * 8 && P.length < NDET + want; i++) {
+  const x = -MARGIN + rnd() * (REF.w + 2 * MARGIN), y = -MARGIN + rnd() * (REF.h + 2 * MARGIN);
+  if (x >= 0 && x < REF.w && y >= 0 && y < REF.h) continue;
+  if (rnd() * DMAXD > dens(x, y) * 1.4 + 0.5) continue;
+  const tpl = NODES[Math.floor(rnd() * NODES.length)];
+  addNode(x, y, cocOf(tpl[2], tpl[3]), ampOf(BG[1] + tpl[3]));
+}
+const NNET = P.length;
+// bokeh tenue extra (manchas que no pasan el umbral del detector): grandes y suaves, siguiendo la densidad
+const NB = Math.round(qn('bokeh', 1) * 240);
+const BOKEH_G = [2, 9];          // pico G sobre el fondo de cada mancha extra: 2 + 9·u²
+const BOKEH_R = [9, 16];         // radio: 9 + 16·u^1.2 px
+for (let i = 0; i < NB * 30 && P.length < NNET + NB; i++) {
+  const x = -MARGIN + rnd() * (REF.w + 2 * MARGIN), y = -MARGIN + rnd() * (REF.h + 2 * MARGIN);
+  if (rnd() > Math.pow(dens(x, y) / DMAXD, 1.3)) continue;
+  const r = BOKEH_R[0] + BOKEH_R[1] * Math.pow(rnd(), 1.2);
+  addNode(x, y, r, ampOf(BG[1] + BOKEH_G[0] + BOKEH_G[1] * rnd() * rnd() * 2 * Math.sqrt(dens(x, y) / DMAXD)));
+}
+const NBOK = P.length;
+// polvo: puntitos medio desenfocados (r 5–9 px, pico G 12–30), sin líneas propias, siguiendo la densidad
+const ND = Math.round(qn('dust', 1) * 90);
+for (let i = 0; i < ND * 40 && P.length < NBOK + ND; i++) {
+  const x = -MARGIN + rnd() * (REF.w + 2 * MARGIN), y = -MARGIN + rnd() * (REF.h + 2 * MARGIN);
+  if (rnd() > Math.pow(dens(x, y) / DMAXD, 1.1) + 0.005) continue;
+  addNode(x, y, 5 + 4 * rnd(), ampOf(BG[1] + 12 + 18 * rnd() * rnd()));
+}
+const NP = P.length;
+
+// ---- Líneas: k vecinos más cercanos (3D, profundidad pesada por ZS) en τ = 0 ----------------------------
+const pairs = new Set();
+for (let i = 0; i < NBOK; i++) {
+  const d = [];
+  for (let j = 0; j < NBOK; j++) if (j !== i) {
+    const dx = P[j][0] - P[i][0], dy = P[j][1] - P[i][1], dz = (P[j][2] - P[i][2]) * ZS;
+    const dd = dx * dx + dy * dy + dz * dz;
+    if (dd < DMAX * DMAX) d.push([dd, j]);
+  }
+  d.sort((a, b) => a[0] - b[0]);
+  for (const [, j] of d.slice(0, i < NNET ? K : KB_LINES)) pairs.add(i < j ? i * 4096 + j : j * 4096 + i);
+}
+const PAIRS = [...pairs].map((v) => [Math.floor(v / 4096), v % 4096]);
+const NL = PAIRS.length;
+
+const canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, preserveDrawingBuffer: !Q.has('play') });
+renderer.setPixelRatio(Q.has('play') ? Math.min(2, devicePixelRatio) : 1);
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+
+const common = {
+  uK: { value: 1 }, uRes: { value: new THREE.Vector2(1, 1) }, uSpeed: { value: SPEED },
+  uR0: { value: R0 }, uKB: { value: KB }, uZS: { value: ZS }, uDmax: { value: DMAX },
+  uNodes: { value: qn('nodes', 1) * qn('dim', 1) }, uLines: { value: qn('lines', 1) * qn('dim', 1) },
+};
+const GLSL_COMMON = `
+  uniform float uK, uTime, uW, uSpeed, uR0, uKB, uZS, uDmax, uNodes, uLines;
+  uniform vec2 uRes;
+  vec2 toClip(vec2 p) {                                   // px de referencia -> clip (escalado por altura, centrado)
+    vec2 s = vec2((p.x - ${REF.w / 2}.0) * uK + uRes.x * 0.5, uRes.y - p.y * uK);
+    return s / uRes * 2.0 - 1.0;
+  }
+  float coc(float z) { return min(32.0, uR0 + uKB * abs(z)); }
+`;
+
+// Nodos: quad instanciado; disco de radio r (círculo de confusión) con borde suave que crece con el desenfoque.
+const nodeGeo = new THREE.InstancedBufferGeometry();
+nodeGeo.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
+nodeGeo.setIndex([0, 1, 2, 0, 2, 3]);
+nodeGeo.setAttribute('iP', new THREE.InstancedBufferAttribute(new Float32Array(P.flatMap((p) => [p[0], p[1], p[2]])), 3));
+nodeGeo.setAttribute('iV', new THREE.InstancedBufferAttribute(new Float32Array(P.flatMap((p) => [p[3], p[4], p[5]])), 3));
+nodeGeo.setAttribute('iA', new THREE.InstancedBufferAttribute(new Float32Array(P.flatMap((p) => [p[6], coc(p[2])])), 2));
+nodeGeo.instanceCount = NP;
+
+const nodeVert = GLSL_COMMON + `
+  attribute vec3 iP, iV; attribute vec2 iA;               // iA: (intensidad, radio en τ = 0)
+  varying vec2 vLoc; varying float vR, vE, vAmp;
+  void main() {
+    vec3 p = iP + iV * uTime * uSpeed;
+    float r = coc(p.z);
+    float e = min(0.9 * r, 0.75 + 0.5 * (r - uR0));
+    vec2 loc = position.xy * (r + 2.0 * e + 1.0);
+    vLoc = loc; vR = r; vE = e;
+    vAmp = iA.x * pow(iA.y / r, 1.6) * uNodes * uW;      // si se desenfoca con el tiempo, su luz se reparte
+    gl_Position = vec4(toClip(p.xy + loc), 0.0, 1.0);
+  }`;
+const nodeFrag = `
+  varying vec2 vLoc; varying float vR, vE, vAmp;
+  void main() {
+    float m = 1.0 - smoothstep(vR - vE, vR + vE, length(vLoc));
+    if (m <= 0.0) discard;
+    gl_FragColor = vec4(vAmp * m, 0.0, 0.0, 1.0);
+  }`;
+
+// Líneas: tira subdividida a lo largo (s) para que el ancho siga el desenfoque de cada extremo.
+const SEG = 10, lp = [], li = [];
+for (let k = 0; k <= SEG; k++) {
+  lp.push(k / SEG, -1, 0, k / SEG, 1, 0);
+  if (k < SEG) { const a = 2 * k; li.push(a, a + 1, a + 3, a, a + 3, a + 2); }
+}
+const lineGeo = new THREE.InstancedBufferGeometry();
+lineGeo.setAttribute('position', new THREE.Float32BufferAttribute(lp, 3));
+lineGeo.setIndex(li);
+const lineAttr = (name, f, n) => lineGeo.setAttribute(name, new THREE.InstancedBufferAttribute(new Float32Array(PAIRS.flatMap(f)), n));
+lineAttr('iPA', ([a]) => P[a].slice(0, 3), 3);
+lineAttr('iVA', ([a]) => P[a].slice(3, 6), 3);
+lineAttr('iPB', ([, b]) => P[b].slice(0, 3), 3);
+lineAttr('iVB', ([, b]) => P[b].slice(3, 6), 3);
+lineAttr('iL', () => [0.55 + 0.45 * rnd()], 1);
+lineGeo.instanceCount = NL;
+const lineVert = GLSL_COMMON + `
+  attribute vec3 iPA, iVA, iPB, iVB; attribute float iL;
+  varying float vD, vSig, vAmp;
+  void main() {
+    vec3 A = iPA + iVA * uTime * uSpeed, B = iPB + iVB * uTime * uSpeed;
+    float s = position.x;
+    vec2 d = B.xy - A.xy; float len = max(1e-3, length(d));
+    vec2 n = vec2(-d.y, d.x) / len;
+    float r = mix(coc(A.z), coc(B.z), s);
+    float sig = 0.5 + 0.4 * (r - uR0);                    // perfil gaussiano: ~1 px enfocada; ancha y tenue fuera de foco
+    float hw = 2.5 * sig + 1.0;
+    vD = position.y * hw; vSig = sig;
+    float len3 = length((B - A) * vec3(1.0, 1.0, uZS));
+    vAmp = iL * uLines * uW * smoothstep(uDmax * 1.1, uDmax * 0.45, len3) * pow(0.5 / sig, 1.4);
+    gl_Position = vec4(toClip(mix(A.xy, B.xy, s) + n * vD), 0.0, 1.0);
+  }`;
+const lineFrag = `
+  uniform float uLineAmp;
+  varying float vD, vSig, vAmp;
+  void main() {
+    float g = exp(-0.5 * vD * vD / (vSig * vSig));
+    gl_FragColor = vec4(uLineAmp * vAmp * g, 0.0, 0.0, 1.0);
+  }`;
+
+function makeLayer() {
+  const U = { ...common, uTime: { value: 0 }, uW: { value: 1 }, uLineAmp: { value: 0.3 } };
+  const mat = (v, f) => new THREE.ShaderMaterial({ uniforms: U, vertexShader: v, fragmentShader: f,
+    side: THREE.DoubleSide, transparent: true, blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false });
+  const nodes = new THREE.Mesh(nodeGeo, mat(nodeVert, nodeFrag)); nodes.frustumCulled = false;
+  const lines = new THREE.Mesh(lineGeo, mat(lineVert, lineFrag)); lines.frustumCulled = false;
+  const g = new THREE.Group(); g.add(lines, nodes);
+  return { g, U };
+}
+const LA = makeLayer(), LB = makeLayer();
+const sceneA = new THREE.Scene(); sceneA.add(LA.g);
+const sceneB = new THREE.Scene(); sceneB.add(LB.g);
+const cam = new THREE.Camera();
+
+// ---- Acumulación de luz y compresión sobre el fondo -----------------------------------------------
+// Cada toma se acumula en su propio búfer y el fundido se hace sobre la imagen ya comprimida (como un fundido de video).
+const rtA = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
+const rtB = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
+const CU = { tA: { value: rtA.texture }, tB: { value: rtB.texture }, uWB: { value: 0 }, uRes: common.uRes, uX3: { value: Q.has('x3') ? 1 : 0 } };
+const v3 = (a) => `vec3(${a.map((x) => x.toFixed(4)).join(', ')})`;
+const comp = new THREE.ShaderMaterial({
+  uniforms: CU, depthTest: false, depthWrite: false,
+  vertexShader: `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: `
+    uniform sampler2D tA, tB; uniform vec2 uRes; uniform float uX3, uWB;
+    const vec3 BG = ${v3(BG.map((x) => x / 255))};
+    const vec3 COL = ${v3(COL)};
+    const vec3 MAXC = ${v3(MAXC)};
+    void main() {
+      vec2 px = gl_FragCoord.xy;
+      vec3 LA = texture2D(tA, px / uRes).r * COL, LB = texture2D(tB, px / uRes).r * COL;
+      vec3 col = BG + MAXC * ((1.0 - uWB) * (1.0 - exp(-LA / MAXC)) + uWB * (1.0 - exp(-LB / MAXC)));
+      if (uX3 > 0.5) col = clamp(vec3(col.r * 3.0, col.g * 3.0, (col.b - 30.0 / 255.0) * 2.5 + 30.0 / 255.0), 0.0, 1.0);
+      col += (fract(sin(dot(px, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+});
+const qScene = new THREE.Scene();
+const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), comp); quad.frustumCulled = false; qScene.add(quad);
+
+function seek(sec) {
+  const t = (((sec % DUR) + DUR) % DUR);
+  const s = Math.min(1, Math.max(0, (t - FADE[0]) / (FADE[1] - FADE[0])));
+  const wB = s * s * (3 - 2 * s);                       // fundido suave (medido: p99 del original 53 → 40 → 53, mínimo a los ~3.9 s)
+  LA.U.uTime.value = t; LB.U.uTime.value = t - DUR; CU.uWB.value = wB;
+  renderer.setClearColor(0x000000, 1);
+  renderer.setRenderTarget(rtA); renderer.clear(); if (wB < 1) renderer.render(sceneA, cam);
+  renderer.setRenderTarget(rtB); renderer.clear(); if (wB > 0) renderer.render(sceneB, cam);
+  renderer.setRenderTarget(null); renderer.render(qScene, cam);
+}
+function resize() {
+  renderer.setSize(innerWidth, innerHeight, false);
+  const buf = renderer.getDrawingBufferSize(new THREE.Vector2());
+  rtA.setSize(buf.x, buf.y); rtB.setSize(buf.x, buf.y);
+  common.uRes.value.copy(buf); common.uK.value = buf.y / REF.h;       // escalado por altura y centrado
+}
+
+resize();
+let lastT = qn('t', 0);
+addEventListener('resize', () => { resize(); seek(lastT); });
+window.DUR = DUR;
+window.seek = (s) => { lastT = s; seek(s); };
+window.stats = { nodes: NP, detected: NDET, margin: NNET - NDET, bokeh: NBOK - NNET, dust: NP - NBOK, lines: NL };
+window.seek(lastT);
+if (Q.has('play')) {
+  const t0 = performance.now() - lastT * 1000;
+  const loop = (now) => { window.seek(((now - t0) / 1000) % DUR); requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>

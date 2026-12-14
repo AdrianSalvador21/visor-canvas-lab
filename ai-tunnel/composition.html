@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Tunnel Loop</title>
+<!--
+  Réplica del banner "AI Studios" (ref/: cuadros del video original de 8 s, 1300×478).
+  Túnel hexagonal caleidoscópico: hexágonos concéntricos (vértices a izquierda y derecha, lados a 60°) hechos de líneas
+  punteadas y discontinuas azules, rojas y blanco-azuladas, simétricos en espejo (izquierda/derecha y arriba/abajo).
+  Los anillos grandes forman los chevrones de los costados, los corchetes gruesos arriba/abajo y los manojos rojos de las
+  esquinas. La cámara avanza lento (zoom infinito) mientras ondas de luz recorren el túnel de adentro hacia afuera:
+  cada anillo se prende cuando el frente lo alcanza y se apaga después.
+  Todo se dibuja por píxel en un shader. Coordenadas: px del cuadro de referencia, centro (650, 239), escalado por altura.
+  Loop determinista (window.seek): el zoom mezcla dos copias del túnel a escalas consecutivas (×ZOOM por loop) con pesos
+  que se intercambian en el loop, y hay un número entero de ondas de luz por loop: cierra sin costura.
+  Parámetros: ?play · ?t=1 · ?dur=8 · ?seed=4 · ?dim=0.55 (intensidad) · ?x3 (vista aclarada como ref/*-x3.png)
+              ?zoom=1.5 (cuánto avanza por loop) · ?density=0.5 (fracción de anillos visibles)
+              ?waves=6 (ondas de luz por loop) · ?span=3.2 (separación entre ondas, en log-radio)
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: #080d25; overflow: hidden; }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+</style>
+<script type="importmap">{ "imports": { "three": "./node_modules/three/build/three.module.js" } }</script>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<script type="module">
+import * as THREE from 'three';
+THREE.ColorManagement.enabled = false;
+
+const Q = new URLSearchParams(location.search);
+const qn = (k, d) => (Q.has(k) ? Number(Q.get(k)) : d);
+const DUR = qn('dur', 8);
+const REF = { w: 1300, h: 478 };
+
+const canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, preserveDrawingBuffer: !Q.has('play') });
+renderer.setPixelRatio(Q.has('play') ? Math.min(2, devicePixelRatio) : 1);
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+
+const U = {
+  uT: { value: 0 }, uK: { value: 1 }, uRes: { value: new THREE.Vector2(1, 1) },
+  uDim: { value: qn('dim', 0.55) }, uSeed: { value: qn('seed', 4) }, uZoom: { value: Math.log(Math.max(1.01, qn('zoom', 1.5))) },
+  uDensity: { value: qn('density', 0.5) }, uX3: { value: Q.has('x3') ? 1 : 0 },
+  uWaves: { value: Math.max(1, Math.round(qn('waves', 6))) }, uSpan: { value: qn('span', 3.2) },
+};
+const mat = new THREE.ShaderMaterial({
+  uniforms: U, depthTest: false, depthWrite: false,
+  vertexShader: `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: `
+    uniform float uT, uK, uDim, uSeed, uZoom, uDensity, uX3, uWaves, uSpan;
+    uniform vec2 uRes;
+    const float PI = 3.14159265, TAU = 6.2831853, SQ3 = 1.7320508;
+    const vec3 BG = vec3(8.0, 13.0, 37.0) / 255.0;
+    const vec3 BLUE = vec3(0.26, 0.66, 0.9), RED = vec3(0.92, 0.36, 0.42), WHITE = vec3(0.78, 0.88, 1.0);
+    const float L0 = 3.2, DL = 0.115;                       // anillos en radios exp(L0 + k·DL) px (~25 px y ×1.12 cada uno)
+
+    float hash(vec3 p) { p = fract(p * vec3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yxz + 33.33); return fract((p.x + p.y) * p.z); }
+    float H(float k, float n) { return hash(vec3(k, n, uSeed)); }
+
+    // radio hexagonal (vértices en (±h, 0)) y posición a lo largo del perímetro, en unidades de h:
+    // 0 = centro del lado superior, 0.5 = esquina superior, 1.5 = vértice lateral (cuarto de perímetro, por el espejo)
+    float hexR(vec2 a) { return max(2.0 * a.y / SQ3, a.x + a.y / SQ3); }
+    float perim(vec2 a, float h) {
+      if (2.0 * a.y / SQ3 >= a.x + a.y / SQ3) return a.x / h;
+      return 0.5 + (1.0 - a.y / (SQ3 * 0.5 * h));
+    }
+
+    // un anillo k: tipo, color, líneas paralelas, tramos visibles y pulso, todo por azar determinista
+    vec3 ring(float k, float hm, float s, float zl, float T, float soft) {
+      if (H(k, 1.0) > uDensity) return vec3(0.0);
+      float Rk = exp(L0 + k * DL + zl);
+      float ht = H(k, 2.0), hc = H(k, 3.0);
+      float type = ht < 0.55 ? 0.0 : ht < 0.82 ? 1.0 : ht < 0.9 ? 2.0 : 3.0;   // puntos, guiones, línea fina, barra gruesa
+      vec3 col = hc < 0.6 ? BLUE : hc < 0.82 ? RED : WHITE;
+      if (type == 3.0 && Rk < 260.0) type = 0.0;            // las barras gruesas solo en las orillas
+      if (type == 3.0) col = BLUE;
+      // tramos visibles del cuarto de perímetro: los anillos chicos (centro) pueden ser completos; los grandes solo
+      // muestran 1–2 fragmentos cortos (chevrones, pares de guiones, manojos), como en la referencia
+      float small = 1.0 - smoothstep(110.0, 190.0, Rk);
+      float full = step(H(k, 4.0), 0.75 * small);
+      float w1 = (0.03 + 0.2 * H(k, 5.0)) * mix(1.0, 3.0, small), c1 = 1.5 * H(k, 15.0);
+      float w2 = 0.02 + 0.08 * H(k, 16.0), c2 = 1.5 * H(k, 17.0);
+      float seg = max(1.0 - smoothstep(w1, w1 + 0.015, abs(s - c1)), step(H(k, 18.0), 0.5) * (1.0 - smoothstep(w2, w2 + 0.015, abs(s - c2))));
+      // anillos grandes: chevrón punteado largo sobre el lado inclinado (40 %)
+      float chev = step(H(k, 20.0), 0.25) * (1.0 - small) * smoothstep(0.55 + 0.3 * H(k, 21.0), 0.6 + 0.3 * H(k, 21.0), s) * (1.0 - smoothstep(1.3, 1.42, s));
+      float cov = max(max(full, seg), chev);
+      if (chev > 0.0 && type > 1.0) type = 0.0;
+      if (type == 3.0) cov = 1.0 - smoothstep(0.06 + 0.1 * H(k, 6.0), 0.1 + 0.1 * H(k, 6.0), abs(s - 0.42 - 0.12 * H(k, 7.0)));
+      if (cov <= 0.0) return vec3(0.0);
+      // ondas de luz de adentro hacia afuera (medido en el original: una cada ~1.3 s, del centro a ~270 px en ~1 s).
+      // Fase en función del radio en pantalla del anillo: el frente avanza uSpan unidades de log-radio entre una onda
+      // y la siguiente; uWaves ondas enteras por loop (cierra sin costura). Cada onda tiene su intensidad.
+      float ph = uWaves * T - (log(Rk) - L0) / uSpan - 0.04 * H(k, 9.0);
+      float wi = mod(floor(ph), uWaves), f = fract(ph);
+      float lit = smoothstep(0.0, 0.1, f) * (1.0 - smoothstep(0.32, 0.62, f));
+      float pulse = 0.28 + 0.72 * lit * (0.45 + 0.55 * hash(vec3(wi, 77.0, uSeed)));   // apagado: tenue pero visible
+      // zona media (radios 150–420) tenue; anillo central y orillas (corchetes, manojos de las esquinas) más brillantes
+      float mid = smoothstep(130.0, 180.0, Rk) * (1.0 - smoothstep(380.0, 480.0, Rk));
+      float br = (0.45 + 0.55 * H(k, 10.0)) * pulse * cov * mix(1.25, 1.0, small) * (1.0 - 0.6 * mid);
+      float lines = 1.0 + floor(pow(H(k, 11.0), 2.0) * 2.6), gap = (4.0 + 4.0 * H(k, 12.0)) * sqrt(max(Rk, 60.0) / 110.0);
+      float persp = sqrt(max(Rk, 60.0) / 110.0);               // perspectiva: puntos más grandes y separados hacia afuera
+      float sp = (5.0 + 4.0 * H(k, 13.0)) * persp, dash = (4.0 + 10.0 * H(k, 14.0)) * persp, dot = 1.1 * persp;
+      float arc = s * hm;                                    // px a lo largo del perímetro
+      float v = 0.0;
+      for (int j = 0; j < 3; j++) {
+        if (float(j) >= lines) break;
+        float dr = hm - (Rk + float(j) * gap);
+        if (abs(dr) > 12.0 + soft * 3.0) continue;
+        if (type == 0.0) {                                   // puntos
+          float along = (fract(arc / sp) - 0.5) * sp;
+          v += 1.0 - smoothstep(dot, dot + soft, length(vec2(dr, along)));
+        } else if (type == 1.0) {                            // guiones
+          float ph = fract(arc / (dash + sp));
+          float inDash = smoothstep(0.0, 0.08, ph) * (1.0 - smoothstep(dash / (dash + sp), dash / (dash + sp) + 0.08, ph));
+          v += (1.0 - smoothstep(0.9 * persp, 0.9 * persp + soft, abs(dr))) * inDash;
+        } else if (type == 2.0) {                            // línea fina tenue
+          v += (1.0 - smoothstep(0.5, 0.5 + soft, abs(dr))) * 0.35;
+        } else {                                             // barra gruesa (corchetes azules)
+          v += (1.0 - smoothstep(2.6, 2.6 + soft, abs(dr))) * 0.9;
+        }
+      }
+      return col * v * br;
+    }
+
+    vec3 tunnel(vec2 a, float hm, float s, float zl, float T, float soft) {
+      float kf = (log(hm) - zl - L0) / DL, k0 = floor(kf + 0.5);
+      vec3 c = vec3(0.0);
+      for (int o = -1; o <= 1; o++) c += ring(k0 + float(o), hm, s, zl, T, soft);
+      return c;
+    }
+
+    void main() {
+      vec2 px = gl_FragCoord.xy;
+      vec2 p = vec2((px.x - uRes.x * 0.5) / uK, (px.y - uRes.y * 0.5) / uK);   // px de referencia desde el centro
+      vec2 a = abs(p);                                         // espejo en 4 direcciones (caleidoscopio)
+      float hm = max(hexR(a), 1.0), s = perim(a, hm);
+      float soft = 0.8 / uK + 0.4 + hm * 0.007;               // 1 px de dispositivo + desenfoque que crece hacia afuera
+      float T = uT;
+      // zoom infinito: dos copias a escalas consecutivas; los pesos se intercambian en el loop
+      float wB = 0.5 - 0.5 * cos(PI * T), wA = 1.0 - wB;
+      vec3 c = tunnel(a, hm, s, T * uZoom, T, soft) * wA + tunnel(a, hm, s, (T - 1.0) * uZoom, T, soft) * wB;
+      c *= smoothstep(18.0, 120.0, hm);                        // centro oscuro
+      c *= 1.0 - 0.05 * step(0.5, fract(px.y / (3.0 * max(uK, 1.0))));   // líneas de barrido muy leves
+      vec3 col = BG + c * uDim;
+      if (uX3 > 0.5) col = clamp(vec3(col.r * 3.0, col.g * 3.0, (col.b - 30.0 / 255.0) * 2.5 + 30.0 / 255.0), 0.0, 1.0);
+      col += (fract(sin(dot(px, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+});
+const scene = new THREE.Scene(), cam = new THREE.Camera();
+const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat); quad.frustumCulled = false; scene.add(quad);
+
+function seek(sec) {
+  U.uT.value = ((((sec % DUR) + DUR) % DUR)) / DUR;
+  renderer.render(scene, cam);
+}
+function resize() {
+  renderer.setSize(innerWidth, innerHeight, false);
+  const buf = renderer.getDrawingBufferSize(new THREE.Vector2());
+  U.uRes.value.copy(buf); U.uK.value = buf.y / REF.h;     // escalado por altura y centrado
+}
+
+resize();
+let lastT = qn('t', 0);
+addEventListener('resize', () => { resize(); seek(lastT); });
+window.DUR = DUR;
+window.seek = (s) => { lastT = s; seek(s); };
+window.stats = { shader: true };
+window.seek(lastT);
+if (Q.has('play')) {
+  const t0 = performance.now() - lastT * 1000;
+  const loop = (now) => { window.seek(((now - t0) / 1000) % DUR); requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>

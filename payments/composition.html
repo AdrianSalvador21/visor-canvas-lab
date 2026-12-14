@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Payments Loop</title>
+<!--
+  Réplica del banner "Payments" (ref/: cuadros del video original de 8 s, 1282×478, 30 fps).
+  Dos capas:
+  1) Rejilla violeta FIJA (no se mueve en todo el video): dos familias de líneas en perspectiva suave, ajustadas con una
+     homografía a las líneas medidas en el original (error < 2 px). Cada línea es un resplandor gaussiano; los nodos son la suma.
+  2) Alfileres de datos en 3D: cabeza elíptica, tallo largo hacia abajo y una cifra a la derecha. Los cercanos al foco son
+     blancos o ámbar y nítidos; los desenfocados (lejos o muy cerca) se vuelven rojos/magenta y difusos.
+     La cámara sube y baja como una grúa (vaivén de ida y vuelta, simétrico en el tiempo): los alfileres se desplazan a lo
+     largo de su tallo, más rápido cuanto más cerca (paralaje). Hay tres tomas (A, B, C) del mismo tipo de escena que se
+     funden entre sí: A tiene su punto alto en t = 7.75 s, B en 4.1 s y C en 5.5 s.
+  Coordenadas: px del cuadro de referencia (x a la derecha, y hacia abajo). El cuadro se escala por altura y se centra.
+  Loop determinista (window.seek): cada toma depende del tiempo local (t − centro) envuelto en ±4 s, así que t = 8 es t = 0.
+  Parámetros: ?play · ?t=2 · ?dur=8 · ?seed=1 · ?dim=1 (intensidad de los alfileres) · ?grid=1 (intensidad de la rejilla)
+              ?density=1 (cantidad de alfileres) · ?speed=1 (amplitud del vaivén) · ?blur=1 (desenfoque) · ?shots=ABC
+              ?squash=0.58 (escorzo de las cifras, 1 = de frente) · ?track=7 (espaciado entre dígitos)
+  Las cifras son planos 3D girados: homografía con las horizontales fugando a la familia 2 de la rejilla y las verticales a los tallos.
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: #070822; overflow: hidden; }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+</style>
+<script type="importmap">{ "imports": { "three": "./node_modules/three/build/three.module.js" } }</script>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<script type="module">
+import * as THREE from 'three';
+THREE.ColorManagement.enabled = false;                    // los colores medidos se usan tal cual
+
+const Q = new URLSearchParams(location.search);
+const qn = (k, d) => (Q.has(k) ? Number(Q.get(k)) : d);
+const DUR = qn('dur', 8);
+const REF = { w: 1282, h: 478 };
+const SEED = qn('seed', 1), DIM = qn('dim', 1), GRID = qn('grid', 1);
+const DENS = qn('density', 1), SPEED = qn('speed', 1), BLURK = qn('blur', 1);
+const SHOTSEL = (Q.get('shots') || 'ABC').toUpperCase();
+// Cifras en planos 3D girados: escorzo horizontal (ancho en pantalla / ancho de frente) y espaciado entre cifras (px del atlas).
+const SQUASH = qn('squash', 0.58), TRACK = qn('track', 7);
+
+function mulberry32(a) {
+  return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+
+// ---------- Mediciones del original ----------
+// Fondo rgb(7,8,34). Rejilla: familia 1 (sube a la derecha, ~37°) pico +(13,1,32) y sigma 5 px;
+// familia 2 (baja a la derecha, ~21°) pico +(9,0,19) y sigma 7 px. Homografía rejilla (u,v) -> pantalla, ajustada por mínimos
+// cuadrados a las 20 intersecciones de las líneas detectadas (Hough sobre el mínimo temporal de 60 cuadros).
+const HINV = [-0.003088184, -0.003837090, 4.686886, -0.002007097, 0.005499036, 1.316513, 6.689377e-7, 0.0002272707, 0.9499842];
+// Punto de fuga de los tallos verticales (medido con la inclinación de los tallos: 0.17 a la izquierda, 0.04 a la derecha).
+const VP = { x: 1480, y: 8000 };
+// Punto de fuga de la familia 2 de la rejilla (baja hacia la derecha, pendiente ~0.38 en todo el cuadro): núcleo común de
+// las rectas v = const de la homografía. Las filas de cifras del original fugan ahí (pendiente medida 0.35–0.43).
+const VPH = (() => { const r1 = HINV.slice(3, 6), r2 = HINV.slice(6, 9);
+  const x = r1[1] * r2[2] - r1[2] * r2[1], y = r1[2] * r2[0] - r1[0] * r2[2], w = r1[0] * r2[1] - r1[1] * r2[0];
+  return { x: x / w, y: y / w }; })();
+// Vaivén de la grúa: desplazamiento en pantalla = K · (10 / z) · g(τ), g(τ) = 2(1 − cos ωτ)/ω² (≈ τ² cerca del centro).
+// Medido: alfiler cercano k ≈ 190 px/s² (toma A), alfileres medios 100–130 (C), 60–80 (B); la velocidad se satura a ~2 s del centro.
+const KREF = 105 * SPEED, OMEGA = 0.71;
+// Profundidad (z = 10 es la referencia de movimiento): nítidos entre Z_NEAR y Z_SHARP; detrás, desenfoque creciente.
+const Z_NEAR = 5.5, Z_SHARP = 16, Z_FAR = 36, BLUR_K = 4.5, SHARP_N = 8, FAR_N = 75;
+const g = (tau) => (2 / (OMEGA * OMEGA)) * (1 - Math.cos(OMEGA * tau));
+// Tomas: centro (punto alto, velocidad 0) y envolvente de opacidad en tiempo local τ (entra de e0 a e1, sale de e2 a e3).
+const SHOTS = [
+  { id: 'A', tv: 7.75, env: [-2.85, -1.45, 1.6, 2.4], n: 1.0 },
+  { id: 'B', tv: 4.10, env: [-2.6, -1.95, -0.9, 0.7], n: 1.0 },
+  { id: 'C', tv: 5.50, env: [-2.3, -0.7, 0.5, 1.4], n: 1.0 },
+].filter((s) => SHOTSEL.includes(s.id));
+const wrapTau = (t, tv) => { let x = (t - tv) % DUR; if (x < -DUR / 2) x += DUR; if (x >= DUR / 2) x -= DUR; return x; };
+const shotW = (s, tau) => smooth(s.env[0], s.env[1], tau) * (1 - smooth(s.env[2], s.env[3], tau));
+
+// Colores (0..255, valores finales medidos en el original, que es muy oscuro: máximo ~95 por canal)
+const C = {
+  headW: [92, 89, 104], headA: [98, 80, 52], headM: [100, 26, 84],
+  labW: [88, 88, 110], labO: [84, 56, 64], labR: [108, 18, 36],   // cifras: medidas 719 (81,61,73), 5500 (88,90,133), rojas lejanas p90 (65,8,37)
+  // tallos: se suman al fondo (aditivos), así que van como incremento sobre él; el verde casi no sube en el original
+  stemW: [92, 84, 100], stemO: [72, 34, 12], stemR: [66, 2, 10], stemM: [64, 0, 12],
+};
+const mix3 = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
+
+// ---------- Atlas de cifras (canvas 2D, una sola vez) ----------
+// Cada celda guarda la cifra DE FRENTE (sin deformar); el giro y el escorzo los pone la homografía del plano al dibujarla.
+const AT = { size: 2048, cw: 256, ch: 64, cols: 8, rows: 32, ax: 14 };
+const atlasCanvas = document.createElement('canvas');
+atlasCanvas.width = atlasCanvas.height = AT.size;
+const ac = atlasCanvas.getContext('2d');
+ac.fillStyle = '#000'; ac.fillRect(0, 0, AT.size, AT.size);
+ac.font = 'bold 32px "Century Gothic", Bahnschrift, "Segoe UI", Arial, sans-serif'; ac.letterSpacing = `${TRACK}px`;
+ac.textBaseline = 'middle'; ac.lineJoin = 'round';
+const LABELS = [];
+{
+  const r = mulberry32(SEED * 7919 + 5);
+  const num = (n) => { let s = String(1 + Math.floor(r() * 9)); for (let i = 1; i < n; i++) s += Math.floor(r() * 10); return s; };
+  for (let i = 0; i < AT.cols * AT.rows; i++) {
+    const u = r();
+    const txt = u < 0.15 ? num(2) : u < 0.7 ? num(3) : num(4);                // como "302", "946", "7979", "5500" del original
+    const cx = (i % AT.cols) * AT.cw, cy = Math.floor(i / AT.cols) * AT.ch;
+    ac.save(); ac.beginPath(); ac.rect(cx + 2, cy + 2, AT.cw - 4, AT.ch - 4); ac.clip();
+    const w = ac.measureText(txt).width, sx = Math.min(1, (AT.cw - 30) / w);
+    ac.translate(cx + AT.ax, cy + AT.ch / 2); ac.scale(sx, 1);
+    ac.strokeStyle = '#00ff00'; ac.lineWidth = 5; ac.strokeText(txt, 0, 0);     // contorno oscuro (canal G)
+    ac.fillStyle = '#ff0000'; ac.fillText(txt, 0, 0);                            // cifra (canal R)
+    ac.restore();
+    LABELS.push({ w: Math.min(w, AT.cw - 30) });
+  }
+}
+const atlas = new THREE.CanvasTexture(atlasCanvas);
+atlas.generateMipmaps = true; atlas.minFilter = THREE.LinearMipmapLinearFilter; atlas.magFilter = THREE.LinearFilter;
+atlas.colorSpace = THREE.NoColorSpace; atlas.flipY = false;
+const DIGIT_TX = 23;                                       // alto de una cifra en el atlas (texeles)
+
+// ---------- Alfileres por toma ----------
+// z: profundidad; ms = 10/z escala del movimiento (paralaje); ss = (10/z)^0.45 escala del tamaño (atenuada para que las cifras lejanas se lean).
+const PINS = [];
+SHOTS.forEach((s, si) => {
+  const r = mulberry32(SEED * 1000 + si * 97 + 13);
+  const range = (a, b) => a + (b - a) * r();
+  const gmax = Math.max(g(s.env[0]), g(s.env[3]));
+  // cabezas visibles por cuadro (promedio) en esta toma: nítidas (blancas/ámbar) y lejanas (rojas, desenfocadas)
+  const target = [SHARP_N * DENS * s.n, FAR_N * DENS * s.n];
+  const acc = [0, 0], hot = [[], []];
+  while (acc[0] < target[0] || acc[1] < target[1]) {
+    const cls = acc[0] < target[0] ? (acc[1] < target[1] ? (r() < 0.25 ? 0 : 1) : 0) : 1;
+    // grupo de 1 a 5 alfileres a la misma profundidad; el 60 % se junta en "barrios" (zonas densas), como en el original
+    const newZ = () => (cls === 0 ? Math.exp(range(Math.log(Z_NEAR), Math.log(Z_SHARP))) : Math.exp(range(Math.log(Z_SHARP), Math.log(Z_FAR))));
+    const place = (z) => { const om = KREF * (10 / z) * gmax; return [range(-90 - 0.18 * om, REF.w + 60), range(-om - 60, REF.h + 30)]; };
+    let z0, x0, y0;
+    if (cls === 1 && r() < 0.35) {
+      const hs = hot[cls];
+      if (!hs.length || r() < 0.3) { const z = newZ(); const [x, y] = place(z); hs.push({ z, x, y }); }
+      const h = hs[Math.floor(r() * hs.length)], hss = Math.pow(10 / h.z, 0.45);
+      z0 = h.z * (1 + range(-0.08, 0.08));
+      x0 = h.x + (r() + r() + r() - 1.5) * 190 * hss; y0 = h.y + (r() + r() + r() - 1.5) * 120 * hss;
+    } else { z0 = newZ(); [x0, y0] = place(z0); }
+    const ms = 10 / z0, ss = Math.pow(10 / z0, 0.45);
+    const omax = KREF * ms * gmax;
+    // grupos sobre la retícula del piso (filas en las dos direcciones de la rejilla), como "7979 / 5500" del original
+    const nG = r() < 0.45 ? 1 : 2 + Math.floor(r() * 4);
+    const cells = [[0, 0], [1, 0], [0, 1], [1, 1], [2, 0], [0, 2], [2, 1], [1, 2]].sort(() => r() - 0.5);
+    cells.unshift(cells.splice(cells.findIndex((c) => !c[0] && !c[1]), 1)[0]);
+    for (let j = 0; j < nG; j++) {
+      const z = z0 * (1 + range(-0.04, 0.04));
+      const [ci, cj] = cells[j];
+      const dx = (42 * ci + 44 * cj) * ss + range(-4, 4) * ss;
+      const dy = (-28 * ci + 18 * cj) * ss + range(-6, 6) * ss;
+      const b = cls === 0 ? 0 : BLURK * (1.5 + BLUR_K * Math.log(z / Z_SHARP));
+      const sharpness = cls === 0 ? 1 : 0;
+      const white = cls === 0 && r() < 0.5;
+      const m = cls === 0 ? 0 : 0.75 + 0.25 * r();             // 0 nítido (blanco/ámbar), 1 rojo/magenta
+      const head = white ? mix3(C.headW, C.headM, m) : mix3(C.headA, C.headM, m);
+      const lab = white ? (r() < 0.5 ? mix3(C.labW, C.labR, m) : mix3(C.labO, C.labR, m)) : mix3(C.labO, C.labR, m);
+      const sc = r();
+      const stem = white && sharpness > 0.8 && sc < 0.45 ? C.stemW : mix3(sc < 0.6 ? C.stemO : C.stemR, C.stemM, m);
+      PINS.push({
+        shot: si, z, ms: 10 / z, ss: Math.pow(10 / z, 0.45), b, sharp: sharpness, edge: 1 - smooth(0.3, 1.5, b),
+        x: x0 + dx, y: y0 + dy, head, lab, stem,
+        label: Math.floor(r() * LABELS.length), hasLabel: r() < (cls === 0 ? 0.92 : 0.9),
+        stemW: cls === 0 ? range(1.0, 1.6) : range(1.4, 2.2), stemFade: cls === 0 ? range(260, 560) : range(160, 420), headBr: range(0.8, 1.1), labBr: range(0.75, 1.05), stemBr: cls === 0 ? range(0.75, 1.0) : range(0.45, 0.85),
+      });
+      acc[cls] += (REF.h / (omax + REF.h + 90)) * Math.min(1, (REF.w + 40) / (REF.w + 150 + 0.18 * omax));
+    }
+  }
+});
+PINS.sort((a, b) => b.z - a.z);                           // de atrás hacia adelante
+
+// ---------- Renderer ----------
+const canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, preserveDrawingBuffer: !Q.has('play') });
+renderer.setPixelRatio(Q.has('play') ? Math.min(2, devicePixelRatio) : 1);
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+renderer.autoClear = false;
+atlas.anisotropy = renderer.capabilities.getMaxAnisotropy();   // las cifras se muestrean comprimidas en una dirección (escorzo)
+const scene = new THREE.Scene();
+const camera = new THREE.OrthographicCamera(0, REF.w, 0, -REF.h, -10, 10);
+
+// ---------- Fondo + rejilla fija (shader de pantalla completa) ----------
+const UG = { uRes: { value: new THREE.Vector2(1, 1) }, uK: { value: 1 }, uGrid: { value: GRID }, uH: { value: new THREE.Matrix3().set(...HINV) } };
+const gridMat = new THREE.ShaderMaterial({
+  uniforms: UG, depthTest: false, depthWrite: false,
+  vertexShader: `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: `
+    uniform vec2 uRes; uniform float uK, uGrid; uniform mat3 uH;
+    const vec3 BG = vec3(7.0, 8.0, 34.0) / 255.0;
+    const vec3 L1 = vec3(13.0, 1.0, 32.0) / 255.0, L2 = vec3(9.0, 0.0, 19.0) / 255.0;
+    // distancia en px a la línea entera más cercana de la coordenada u = a/c (gradiente analítico)
+    float lineDist(float a, float c, vec2 ga, vec2 gc) {
+      float u = a / c;
+      vec2 gu = (ga * c - gc * a) / (c * c);
+      return abs(u - floor(u + 0.5)) / max(length(gu), 1e-6);
+    }
+    void main() {
+      vec2 px = gl_FragCoord.xy;
+      vec2 p = vec2((px.x - uRes.x * 0.5) / uK + ${(REF.w / 2).toFixed(1)}, (uRes.y - px.y) / uK);
+      // uH está en orden de columnas (Matrix3.set recibe filas): fila i = (uH[0][i], uH[1][i], uH[2][i])
+      vec3 r0 = vec3(uH[0][0], uH[1][0], uH[2][0]), r1 = vec3(uH[0][1], uH[1][1], uH[2][1]), r2 = vec3(uH[0][2], uH[1][2], uH[2][2]);
+      vec3 P = vec3(p, 1.0);
+      float a = dot(r0, P), b = dot(r1, P), c = dot(r2, P);
+      float d1 = lineDist(a, c, r0.xy, r2.xy), d2 = lineDist(b, c, r1.xy, r2.xy);
+      // núcleo de cada línea + falda ancha (resplandor muy tenue a ±30–40 px)
+      vec3 col = BG + (L1 * exp(-0.5 * d1 * d1 / 25.0) + L2 * exp(-0.5 * d2 * d2 / 49.0)
+                     + vec3(1.0, 0.0, 3.0) / 255.0 * exp(-0.5 * d1 * d1 / 900.0) + vec3(1.0, 0.0, 3.0) / 255.0 * exp(-0.5 * d2 * d2 / 1200.0)) * uGrid;
+      col += (fract(sin(dot(px, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;   // tramado contra bandas
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+});
+const bgMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), gridMat); bgMesh.frustumCulled = false;
+const bgScene = new THREE.Scene(); bgScene.add(bgMesh);
+
+// ---------- Alfileres: un solo InstancedMesh de quads (tallo, cabeza, cifra), ordenados de atrás hacia adelante ----------
+const MAXI = PINS.length * 3;
+const base = new THREE.PlaneGeometry(2, 2);
+const geo = new THREE.InstancedBufferGeometry();
+geo.index = base.index; geo.setAttribute('position', base.getAttribute('position'));
+const mk = (name, n) => { const a = new THREE.InstancedBufferAttribute(new Float32Array(MAXI * n), n); a.setUsage(THREE.DynamicDrawUsage); geo.setAttribute(name, a); return a.array; };
+const A_C = mk('iC', 4);       // centro (x, y) + eje unitario (ax, ay)
+const A_H = mk('iH', 4);       // medio largo, medio ancho, tipo, desenfoque (px)
+const A_K = mk('iK', 4);       // color rgb (0..1, ya con el peso de la toma) + opacidad del contorno
+const A_P = mk('iP', 4);       // parámetros por tipo (tallo: ancho, desvanecido · cabeza: rx, ry · cifra: rect uv)
+const A_U = mk('iU', 4);       // cifra: rect uv (x, y, w, h)
+const A_M0 = mk('iM0', 3), A_M1 = mk('iM1', 3), A_M2 = mk('iM2', 3);   // cifra: homografía del plano (columnas), texel -> pantalla
+const pinMat = new THREE.ShaderMaterial({
+  uniforms: { uAtlas: { value: atlas }, uCell: { value: new THREE.Vector3(AT.cw, AT.ch, AT.ax) } },
+  transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide,
+  blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
+  vertexShader: `
+    attribute vec4 iC, iH, iK, iP, iU; attribute vec3 iM0, iM1, iM2;
+    uniform vec3 uCell;
+    varying vec2 vL; varying vec4 vH, vK, vP, vU;
+    void main() {
+      vec2 ax = iC.zw, ay = vec2(-ax.y, ax.x);
+      vec2 c = position.xy;
+      vH = iH; vK = iK; vP = iP; vU = iU;
+      if (iH.z > 1.5) {
+        // cifra: plano 3D girado. (s, t) son texeles de la celda del atlas; la homografía M = [α·VPh | β·VPv | A] lleva el
+        // plano a pantalla en coordenadas homogéneas. Se pasa w al clip para que la textura se interpole con perspectiva.
+        vec2 st = (c * 0.5 + 0.5) * uCell.xy;
+        vec3 h = iM0 * (st.x - uCell.z) + iM1 * (st.y - 0.5 * uCell.y) + iM2;
+        vL = st;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(h.x, -h.y, 0.0, h.z);
+      } else {
+        vec2 w = iC.xy + ax * c.x * iH.x + ay * c.y * iH.y;
+        vL = c * iH.xy;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(w.x, -w.y, 0.0, 1.0);
+      }
+    }`,
+  fragmentShader: `
+    uniform sampler2D uAtlas; uniform vec3 uCell;
+    varying vec2 vL; varying vec4 vH, vK, vP, vU;
+    void main() {
+      float type = vH.z, b = vH.w;
+      vec3 rgb = vec3(0.0); float alpha = 0.0;
+      if (type < 0.5) {                                      // tallo: perfil gaussiano, nace en la cabeza y se desvanece hacia abajo
+        float along = vL.x + vH.x, across = vL.y;
+        float sig = sqrt(vP.x * vP.x + 1.2 * b * b + 0.12);
+        float amp = min(1.0, (vP.x * 1.6 + 0.35) / sig * 1.3);
+        float prof = exp(-0.5 * across * across / (sig * sig));
+        float fade = smoothstep(-1.0, 3.0 + b, along) * exp(-along / vP.y);
+        float sh = sig * 3.0 + 2.0;
+        prof += 0.16 * exp(-0.5 * across * across / (sh * sh)) * sig / sh * 2.0;
+        rgb = vK.rgb * amp * prof * fade;
+      } else if (type < 1.5) {                               // cabeza: elipse con contorno oscuro
+        vec2 q = vL / vP.xy;
+        float rr = length(q), sd = (rr - 1.0) * min(vP.x, vP.y);
+        float soft = 0.6 + b * 0.8;
+        float fill = 1.0 - smoothstep(-soft, soft, sd);
+        float amp = (vP.x * vP.y) / ((vP.x + 0.5 * b) * (vP.y + 0.5 * b));
+        float ring = (1.0 - smoothstep(0.0, 1.6, sd)) * vK.a;
+        float cov = fill * amp;
+        rgb = vK.rgb * cov; alpha = max(cov, ring * 0.75) * vP.z;
+      } else {                                               // cifra del atlas (R = cifra, G = contorno); el desenfoque usa el mipmap
+        vec2 uv = vU.xy + vL * vU.zw / uCell.xy;
+        vec4 t = texture2D(uAtlas, uv, vP.x);
+        float amp = vP.y;
+        rgb = vK.rgb * t.r * amp; alpha = max(t.r * amp, t.g * vK.a * 0.55) * vP.z;
+      }
+      gl_FragColor = vec4(rgb, alpha);
+    }`,
+});
+const pins = new THREE.Mesh(geo, pinMat); pins.frustumCulled = false; scene.add(pins);
+
+// ---------- Tiempo ----------
+function seek(sec) {
+  const T = ((sec % DUR) + DUR) % DUR;
+  const W = SHOTS.map((s) => { const tau = wrapTau(T, s.tv); return { tau, w: shotW(s, tau), o: KREF * g(tau) }; });
+  const wsum = W.reduce((a, x) => a + x.w, 0);
+  if (wsum > 1) W.forEach((x) => { x.w /= wsum; });            // fundido cruzado: los pesos suman a lo más 1
+  let n = 0;
+  const put = (cx, cy, ax, ay, hl, hw, type, blur, k, ka, p, uvr, M) => {
+    A_C.set([cx, cy, ax, ay], n * 4); A_H.set([hl, hw, type, blur], n * 4);
+    A_K.set([k[0], k[1], k[2], ka], n * 4); A_P.set(p, n * 4); A_U.set(uvr || [0, 0, 0, 0], n * 4);
+    if (M) { A_M0.set(M[0], n * 3); A_M1.set(M[1], n * 3); A_M2.set(M[2], n * 3); }
+    n++;
+  };
+  const BOT = REF.h + 20;
+  for (const pn of PINS) {
+    const S = W[pn.shot]; if (S.w <= 0.002) continue;
+    const wt = S.w * DIM;
+    let dx = VP.x - pn.x, dy = VP.y - pn.y; const dl = Math.hypot(dx, dy); dx /= dl; dy /= dl;
+    const off = pn.ms * S.o;
+    const hx = pn.x + dx * off, hy = pn.y + dy * off;
+    if (hy > BOT + 40 || hx < -200 || hx > REF.w + 200) continue;
+    const ss = pn.ss, b = pn.b;
+    // tallo
+    const len = Math.min(pn.stemFade * ss * 4, (BOT - hy) / dy + 10);
+    if (len > 2) {
+      const sw = pn.stemW * ss, hwid = 3 * (3 * Math.sqrt(sw * sw + 1.2 * b * b + 0.12) + 2);
+      const k = pn.stem.map((v) => (v / 255) * wt * pn.stemBr);
+      put(hx + dx * (len / 2 - 2), hy + dy * (len / 2 - 2), dx, dy, len / 2 + 2, hwid, 0, b, k, 0, [sw, pn.stemFade * ss, 0, 0]);
+    }
+    if (hy < -40) continue;
+    // cabeza (elipse vertical, alineada con el tallo)
+    const rx = (pn.sharp ? 8 : 7) * ss, ry = (pn.sharp ? 11 : 9.5) * ss;
+    const kh = pn.head.map((v) => (v / 255) * wt * pn.headBr);
+    put(hx, hy, dx, dy, ry + b * 1.6 + 2, rx + b * 1.6 + 2, 1, b, kh, pn.edge, [ry, rx, wt, 0]);
+    // cifra a la derecha de la cabeza, en un plano vertical girado (visto de lado, como en el original):
+    //  - sus horizontales fugan al punto de fuga de la familia 2 de la rejilla (VPH: la fila baja hacia la derecha ~21°);
+    //  - sus verticales fugan al de los tallos (VP), así que se inclinan igual que el alfiler;
+    //  - el escorzo (SQUASH) estrecha las cifras y su espaciado a lo largo de la fila.
+    if (pn.hasLabel) {
+      const hd = (pn.sharp ? 28 : 27) * ss;                  // alto de cifra en px (medido: 28–37 los nítidos, 15–22 los lejanos)
+      const kv = hd / DIGIT_TX, kh = kv * SQUASH;            // px por texel: vertical y a lo largo de la fila
+      const li = pn.label, ux = (li % AT.cols) * AT.cw, uy = Math.floor(li / AT.cols) * AT.ch;
+      const Ax = hx + 15 * ss, Ay = hy + 6 * ss;             // inicio de la fila (medido: 1.ª cifra centrada a +26, +10 px de la cabeza)
+      const al = -kh / Math.hypot(VPH.x - Ax, VPH.y - Ay);   // α < 0: la fila avanza alejándose del punto de fuga (hacia la derecha)
+      const be = kv / Math.hypot(VP.x - Ax, VP.y - Ay);      // β > 0: hacia abajo, hacia el punto de fuga de los tallos
+      const M = [[al * VPH.x, al * VPH.y, al], [be * VP.x, be * VP.y, be], [Ax, Ay, 1]];
+      const bias = b > 0.4 ? Math.min(3.4, 0.6 + Math.log2(1 + 1.6 * b)) : 0.9;   // las nítidas también son algo suaves en el original
+      const amp = 1 / (1 + 0.015 * b * b);
+      const kl = pn.lab.map((v) => (v / 255) * wt * pn.labBr);
+      put(0, 0, 1, 0, 1, 1, 2, b, kl, pn.edge, [bias, amp, wt, 0], [ux / AT.size, uy / AT.size, AT.cw / AT.size, AT.ch / AT.size], M);
+    }
+  }
+  geo.instanceCount = n;
+  for (const k of ['iC', 'iH', 'iK', 'iP', 'iU', 'iM0', 'iM1', 'iM2']) { geo.getAttribute(k).needsUpdate = true; }
+  renderer.clear();
+  renderer.render(bgScene, camera);
+  renderer.render(scene, camera);
+  window.stats.instances = n;
+}
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false);
+  const buf = renderer.getDrawingBufferSize(new THREE.Vector2());
+  UG.uRes.value.copy(buf); UG.uK.value = buf.y / REF.h;
+  const vw = REF.h * w / h;                               // se escala por altura; en pantallas más angostas se recortan los lados
+  camera.left = REF.w / 2 - vw / 2; camera.right = REF.w / 2 + vw / 2; camera.top = 0; camera.bottom = -REF.h;
+  camera.updateProjectionMatrix();
+}
+
+window.stats = { pins: PINS.length, shots: SHOTS.map((s) => s.id).join(''), instances: 0 };
+resize();
+let lastT = qn('t', 0);
+addEventListener('resize', () => { resize(); seek(lastT); });
+window.DUR = DUR;
+window.seek = (s) => { lastT = s; seek(s); };
+window.seek(lastT);
+if (Q.has('play')) {
+  const t0 = performance.now() - lastT * 1000;
+  const loop = (now) => { window.seek(((now - t0) / 1000) % DUR); requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,299 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Diagonal Light Strips</title>
+<!--
+  Réplica del banner "Connecting Performance And Transformation" (ref/: cuadros del video original de 5.6 s, 1292×478, 30 fps).
+  Fondo azul marino hecho de franjas diagonales a 45° (suben hacia la derecha), con bordes nítidos y sombras suaves.
+  Sobre las franjas hay manojos de líneas finas paralelas (3, 4, 4 y 4 líneas) y líneas sueltas; todas ondulan de lado
+  (perpendicular a su dirección) con un ciclo por loop, cada línea un poco desfasada de la vecina, como una ola.
+  Las líneas que se cruzan con el borde de su franja pasan por debajo de la franja vecina y desaparecen.
+  Luces alargadas (halo cian-azul y líneas encendidas) recorren los manojos a lo largo de la diagonal, a ≈ 14 px/cuadro
+  en la coordenada v = y − x (≈ 300 px/s): las de la izquierda bajan hacia abajo-izquierda y las de la derecha suben
+  hacia arriba-derecha. Cada luz entra por un borde del cuadro, avanza y se apaga.
+  Todo se dibuja por píxel en un shader. Coordenadas: px del cuadro de referencia (x a la derecha, y hacia abajo);
+  u = x + y (a lo ancho de las franjas) y v = y − x (a lo largo). El cuadro se escala por altura y se centra.
+  Datos medidos en el original (ver README): perfil base de las franjas (LUT 1D en coordenadas de franja), sombreado 2D de
+  baja resolución, ondulación de cada línea (serie de Fourier de un armónico) y el horario/brillo de cada luz.
+  Loop determinista (window.seek): las ondulaciones tienen período DUR y las luces viven en tiempo local mod DUR.
+  Parámetros: ?play · ?t=2 · ?dur=5.6 · ?dim=1 (intensidad de luces y líneas) · ?glow=1 (brillo de las luces)
+              ?lines=1 (relieve de las líneas sin luz) · ?wave=1 (amplitud de la ondulación) · ?shade=1 (sombreado 2D, 0 = sin él)
+              ?x3 (vista aclarada como ref/*-x3.png)
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: rgb(7, 13, 55); overflow: hidden; }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+</style>
+<script type="importmap">{ "imports": { "three": "./node_modules/three/build/three.module.js" } }</script>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<script type="module">
+import * as THREE from 'three';
+THREE.ColorManagement.enabled = false;                    // los colores medidos se usan tal cual
+
+const Q = new URLSearchParams(location.search);
+const qn = (k, d) => (Q.has(k) ? Number(Q.get(k)) : d);
+const DUR = qn('dur', 5.6), TAU = Math.PI * 2;
+const REF = { w: 1292, h: 478 };
+const NF = 168;                                           // cuadros del original (30 fps): los datos se miden en cuadros
+const DIM = qn('dim', 1), GLOW = qn('glow', 1), LINEK = qn('lines', 1), WAVE = qn('wave', 1), SHADEK = qn('shade', 1);
+
+// ---------- Datos medidos (generados con el análisis descrito en el README) ----------
+// @@DATOS@@
+const LUT64 = 'FSejFSejFSejFSejFSejFSejFSejFSeiFSeiFSejFSejFSejFSejFSekFSejFSejFSejFSejFSekFSekFSekFSekFSekFSejFSejFSekFSejFSejFSejFSejFSejFSekFSekFSekFSekFSekFSejFSekFSekFSekFSekFSekFSekFSelFSelFSelFSelFSelFSekFSejFSelFSemFSemFSeiFSelFSejFSeoFSeoFSetFSeqFSeqFSerFSerFSerFSerFSesFSesFSesFSesFSesFSerFSerFSerFSeqFSeqFSeqFSeqFSeqFSeqFSeqFSeqFSeqFSerFSeqFSeqFSerFSerFSerFSerFSerFSerFSerFSerFSerFSerFSerFSerFSerFSerFSerFSerFSerFSesFSesFSesFSesFSerFSerFSerFSerFSerFSerFSerFSerFSerFSerFSerFSerFSerFSerFSesFSesFSerFSerFSetFSesFSesFSeqFSisFSesFSitFSiwFSiyFSizFSexFSevFSesFSasFSaqFSeqFSerFSeqFSeqFSerFSeqFSirFSerFSerFSerFSeqFSesFSerFSesFSeuFSavFSauFSevFSewFSewFSevFSezFSm0FSi0FSi0FSe2FSe2FSe1FSe1FSi0FSqzFSquFSmtFSmxFSm1FSmvFSmuFSmxFSuuFSurFSu0FSy3FSy0FSyzFSuzFSuxFSqxFSmxFSqyFSqxFSmxFSmxFSiwFSqwFSmyFSm0FSuzFSuwFSevFSexFSixFSiwFSmyFSawFSiwFSexFSeyFSq0FS64FS63FS61FS24FSu3FSu2FSy2FSu1FSu0FSu0Fiy0FiuyFiuyFSmxFSmwFCqyFiq1FiqzFiu0GCq0GSy6GSq2GSy2HCyzGCuzGimvFimvFyepEyipFSilFSioFSinFSinFSinFSenFSemFSelFSelFSelFSelFSelFSemFSelFSekFSilFSihFSijFSikFSimFSidFSihFSieFSieFSidFSiiFSihFSijFSikFSihFSihFSifFSeeFSeeFSajFSaiFSaiFSaiFSeiFSeiFSeiFSeiFSeiFSeiFSehFSeiFSehFSejFSejFSelFSelFSelFSelFSelFSelFSelFSelFSelFSelFSelFSelFSelFSelFSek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FSmuFSmuFSmuFSquFSquFSqvFSqvFSqwFSqvFSqvFSqwFSqwFSqwFSqxFSqzFSqyFSqxFSqxFSqxFSqxFSqwFSmyFSmxFSmxFSmxFSmxFSqxFSqxFSqxFSmxFSmxFSmxFSmxFSqxFSmxFSmxFSixFSixFSixFSixFSmxFSmxFSmxFSmxFSmxFSixFSixFSixFSixFSmxFSexFSixFSexFSqxFSqxFSyxFSuxFSuxFSuxFSuxFSuxFSuxFSuxFSuxFSqxFSqxFSqxFSqxFSqxFSqxFSqxFSqwFSqvFSqvFSqwFSqwFiuwFiuwFSmvEiauFCmxFSm1GC25FCm2FSm2GSm7HjPBIzPBJDW9IzC4GSurFiGeEyKbFiSZFiSYFiSXFCSWFSOXFSOYFySZFyWaGCSYGCScFyScFyWgFyWfGSehGSegFyeiFyikFiimFSinFSenFSioFSiqFSmqFSqqFSurFSytFSyuFSqvFSuxFSqxFSyxFSuxFS6xFS2xFS2xFS2xFS2xFS2xFS2xFS2xFS2xFS2xFS2xFS2xFS2xFS2xFS2xFS2xFS2xFS2xFS2xFS2xFS2xFS2xFS2xFS2xFS2xFS2xFS2xFS2xFS2xFS2xFS2xFS6xFS6xFSyxFS2xFSyxFS+xFS6xFTGxFTCxFTCxFTCxFTCxFTCxFTCxFTCxFTCxFTCxFTCxFTCxFTCxFTCxFTCxFTCxFTCxFTCxFTCxFTCvFTCyFTCxFTCyFTCxFTCxFTCzFTCyFTCyFTCxFTC1FTC1FTC1FTC0FTC1FTCzFTC2FS+1FS+1FS+zFS+1FTCxFTGyFTCyFS+yFS+zFS+zFS6yFSyyFS+zFS+zFTC0FTG0FTSzFTOzFTO0FTS0FTS0FTOyFTOyFTOzFTO1FTO2FTK4FjC4FjK3FTO6FTS8FDG7FTC2FTK3Fi+2FzbAGDS7FzjAFzK/FjK5FCyrFS+xFS2yFTCzFTCzFTGzFTGzFTK0FDK0FTG2FjG4FjC4FzC4GDG3GDG2GDK3GDO1GDK2GDK2GDG1GDSzGDO3GDS6GTC1GTK4GDC2GDC0Fy+xFzGzFjCxFjCyFzC0Fza2GDW4FjW3FDS4FDS0FS2xFTGzFjG1FzKzFy+zFzCxFjCxFzCxGDCxGDCxGDCzGTCzGjOyGTKzFzGzFS2vGDG1GjK3GTO3FS+zFTKzGjW3Jz29Kz+8LD66JjmwHi+kFSeYESWUFieTFCaQFiiPFiiMGiuOGCmNGCqQGCqPGCqSGCqQGCqTGCqTGCmVGCmVGCiXGCmWGCmYGCmZGCeaGCmbGCmcGCqcGCqfGCygGCqgGCuiGCugGCukGCqjGCuoGCylGC2qGC6oGDCqGC+qGC2sGC+sGC6uGDCwGDCwGDSxGDKxGDKyGDGyGDGyGDKwGDOxGDWxGDWzGDSzGDW1GDW0GDe0GDi0GDm0GDm0GDm0GDm0GDm0GDm0GDm0GDm0GDm1GDm3GDm1GDm1GDm0GDmzGDmwGDmxGDmxGDmxGDmxGDmxGDmxGDmxGDmxGDmxGDmxGDmxGDmxGDmxGDmxGDmxGDmxGDmxGDmyGDmyGDmzGDm0GDmyGDmzGDmyGDm0GDmzGDm2GDm1GDm3GDm3GDm3GDm3GDm3GDm3GDm3GDm3GDm2GDm2GDm1GDm2GDm3GDm2GDm1GDm1GDm0FzmzGTmzFzmyGzmzFjm0GDm0FTmxGDmyFTm1Fzm2Fjm0Fjm1FTm1FTmzFTm0FTm2FTm0FTm0FTm2FTm5FTm1Fjm2Ejm1FTm1FDmzGTm3FTm3Fjm1Fjm0Fzi0Fzi0FTe0Gzi0Fje0GDi0Fji0FzazFDWyFTWyFTazFTSzFTSyFTW0FTeyFjayFjWzFjWzFDSzFTK0FTO0FTO0FDO0FDO0FTG0FTO0FTK0FDOzFDO0FDSzFDOzFDOyFDOzFDOwFDOxFDOxFDOwFDOwFTOwFTOwFDOxFTOyFTO0FjOzFzS0GDS1GDS0GDS1GDS1GDS1GDO1GDO0GDK1GDK0GDK1GDK0GDK1GDK0GDKzGDK0GDK1GDG2GDO4GDS6GDW6GDW4GDa4GDS2GDK1GDO2GDS2GDO1GDG1GDO1GDOyGDOyGDW1GDazGDWzGDSyGDS1GDOzGDS0GDS1GDS2GDS2GDS2GDS1GDS1GDS1GDO1GTO0GTK0FzK0FzK0FzO0FjO3FjS2FzS0GDOzGDWzGDW0GDW0GDW2GDS2GDK5GDO2GDK4GDO3GTS4GDS3GDa4FzW3FzS2FTS2FTO1FTKzFjS2FzS2GDW1GDW1GDW1GDS0GDO1GDK1GDO6GDO5GDO3GDS2GDS5GDS3FzK0GDO2FTK3GTW2Gjm3HDq8FDGyEyyuFC2uHje6GTO5DyGpCCavFS64GTfCLUTPMFLeLkfSFji+GDi/GDrAFzS6FDS5FDO6FDO6FDO3FTO2FjO2FjO0FTO1FTOzFTOyFTOyFTOxFTOwFTOxFTSwFTSwFTSwFTSwFTOwFTKwFTGwFTGwFTSwFTOvFTKvFTGvFTCuFTGuFTCvFTGvFTKwFTGwFSyxFTGxFS2xFS+xFTGxFTKxFS+xFTGxFTCxFTCxFTCxFTCxFTCwFTCvFTCuFTCxFTCvFTCwFTCuFTCvFTCsFTCuFTCuFTCuFTCuFTCuFTCuFTCuFTCuFTCuFTCuFTCuFTCuFTCuFTCuFTCuFTCtFTCtFTCuFTCuFTCtFTCtFTCtFTCuFTCuFTCvFTCsFTCtFTCqFTCrFTCrFTCrFTCrFTCrFTCrFTCrFTCrFTCrFTCrFTCrFTCrFTCrFTCrFTCrFTCrFTCrFTCrFTCrFTCrFTCrFTCrFTCrFTCrFTCrFTCrFTCrFTCrFTCrFTCrFTCrFTCrFTCrFTCrFTCrFTCrFTCrFTCrFTCrFS+rFS+rFTGrFTGqFTCqFS6qFS6rFSyrFS2qFS2pFS2pFS2oFS2oFS2oFS2oFS2oFS2oFS2oFS2oFS2oFS2oFS2oFS2oFS2oFS2oFS2oFS2oFS2oFS2oFS2oFS2oFS2oFS2oFS2oFS2oFS2oFS2oFS2oFS2oFS2oFS2oFS2oFS2oFC2oFC2oFi2oFS2oFS2oEy2oEy2oES2oEi2oEi2oEi2oEi2oEi2oEi2oEi2oEi2oEi2oEi2oEi2oEi2oEi2oEi2oEi2oEi2oES2oES2oEi2oEy2oFC6pES6pEiunECumFCyqFS+qGC6rFiypFyypHC2oIS+qJDCoIjCiHymVGCKIFRx9FBt7FRt4FRt3FRtzFRt1FRtyFRt0FRt1FRt2FRt0FBt1FBt3FBt4Fht7Fht9GBt8GBt8GRt7Fxt6Fxt9Fht8Fht7FRt5FRt4FRt1FRt2FRt1FRt0FRtzFRtzFRtyFRtyFRtyFRtyFRpyFRpyFRlyFRxyFRpzFRpzFRhyFRlxFRdxFRpyFRl1FRtzFRp3FRt3FRp6FRl4FRp7FRx7FR17FRp7FRx7FRp7FSB7FSB7FR57FRx7FRx7';
+const SHADE = { w: 81, h: 30, b64: 'gIGAgYCCgIOBhIKFg4iEi4WMh4yHjIeMhYyEjIOMgoyCjIKMgoyCjIKMgoyDjISMhIyDjIGJfIB3eXR1c3RzcnNxc3F0cXRwdXB3c3t5f3+CgoKDg4OEg4WDhoOHg4eEh4SHhIeEiISIg4iDiYSJhImEiISHg4aChYGEgYSAhICEgIN/g36CfoJ+gX6BfYF8gHyAfIF9gX2BfYJ9gn6CfYJ9gICAgICCgIKBhIKFg4iEjIaMh4yHjIaMhYyDjIKMgoyCjIKMgoyCjIKMgoyDjISMhIyCjH+Fen53eHR1c3Rzc3Nyc3J0cXVxdnJ5dn18gICCg4KDg4SEhIWEhYSGhIeEh4SHhIeEh4SIg4iDiYSJhImFiISHhIaDhYKFgYWBhICEgIN/g3+CfoF+gX6BfYB9gHyAfYF9gX2BfoJ+gn6CfYJ9gH6Af4CAgIGAgoGFg4iFjIeMh4yHjIWMg4yCi4KLgoyCjIKMgoyCjIKMgoyDjISMgox/hnt/d3p1d3V2dHVzdHNzdHN1c3d0enh+fYGBgoOChIKEgoSDhISEhYSGhIaEhoSGhIaEh4SHhIiEiYWJhomGiIaHhoaFhoOFg4WChIGEgIOAgn+Bf4F+gX6BfYB9gH2BfYF+gX6Cf4J+gn2CfIJ8gH2AfYB+gH+AgYGEg4eFi4aMhoyFjISMgouCioKKgoqCi4KLgoyCjIOMg4yDjIOMgId8gXh8dnl1eHV3dXZ0dnR1dXV3dnp6fn+BgoKEgoSChIKEgoSDhYSEhYSFhIaEhoOGg4aDhoSHhIiFiIaJh4mIiYmIiIeHhoWGhIWDhIKDgYOAgn+BfoF+gX6AfYB9gH2BfoF+gX+Cf4F+gX2BfYJ8gHuAfIB9gH6AgIGCgoWDiYSLhIuDioKJgomCiYKKgoqCioKLgoyDjIOMhIyDjIGJfYN6fnh8dnp2eXZ4dXd1d3V3eHh7fH6BgYSChYKFgoWChYKFgoWDhYOEhISFhIWDhYOFg4WDhoOGhIeFiIeJiYmLiYyIioeIhoaFhYSEhIKDgYKAgn+Bf4F+gH6AfoB+gH6BfYF+gn6Bf4F+gX6BfYJ9f3p/en97f3x/foCAgYOChYKHgoeBh4GHgYiCiIKJgomCioKLgoyDjIOMg4yBiX6Fe4B5fnh8d3t2eXZ4dnh3eHh6e31+goGFgoeChoKGgoWChYOFg4WDhIOEg4SEg4SDhIOEgoWChYOFhIaFh4aIiYiLiIuHioeIhoeFhYSEhIODgoKBgoCBf4F/gX6AfoF+gX6BfoF+gn6BfoF+gX6BfYJ9fnh+eX56f3t/fH9+gICBgoGDgYSAhYCGgYaBh4KIgomCioKLg4yDjIOMgop/hXyCeoB6fnl9eHx3end5eHl5e3t+foKAhoGHgoeChoKGgoaChoKFgoWChIKEgoODg4OCg4KEgoSChIOEg4WEhoaGiIaJh4mGiYaHhYaFhYSEhIODg4OCgoGCgIGAgX+Bf4F/gX+BfoF+gX6BfYF9gX6BfYJ9fnd+d354fnl+en98gH6AgICBgIKAhICFgYWBhoKHgomCioKLg4yDjIKKf4Z9g3uBeoB6f3l9eXx4e3h6ent7fn6Cf4WAh4GHgoeChoKGgoaChoKFgoWChIKDgoOCgoKCgoKDgoOCg4ODg4SEhISEhYWGhYeFh4WGhYaEhYSFg4SDg4KCgoKCgYGBgYCBgIGAgYCBf4F/gX6BfYF9gX2CfYJ9fnV+dX52fnd+eX97f32Af4CAgIGAgoCEgIWBhYKHgoiCioOLg4uCiYCGfoR8g3uCe4F6f3p9enx6e3p8fH5+gX+DgIWAhoGGgYaChoKGgoaChYKFgoSCg4KDgoKBgoGBgYKCgoKCgoKCg4ODg4ODhIOFhIWEhYSFhIWDhYOEg4SDg4KDgoKCgYKBgoCCgIKAgYCBgIF/gX6BfYF9gX2BfYF8fXR9dH11fnd/eX96f3yAfoB/gICAgYCCgYOBhYKHgoiDioOLgomAhn6DfYJ8gnyCe4B7fnt9e3x7fXx/foF/g4CDgISAhYCFgYWChYKFgoWChYKEgoOCg4GCgYKBgYGBgYGBgYGCgYKCg4KDgoOCg4KDg4SDhIOFg4SDhIOEg4SCg4KCgoKCgoKBgoGCgIKAgoCBgIF/gX+BfoF9gX2BfIF8fXJ9c310fnZ/eH96gHx/fYB+gH+AgICBgYOChIKHg4qEi4OKgYd/hH6CfYJ8gnyCfIB8fnx9fH59gH6Bf4KAgoCCgIOAg4GEgYSChYKFgoWChIKEgYOBgoGBgYGAgYCBgIGAgYGCgYKBgoGCgYKBg4KDgoOChIKEgoSChIKEgoOCgoKCgoKCgoKBgoGCgYKAgoCBgIF/gX+AfoF9gH2AfIB7fXF9cn50fnZ/eIB6gHuAfIB9gH6Af4GAgYKChYSJhYyEjIKIgIV+gn6CfYJ9gn2BfYB9f31+foB/goCDgIKAgYCBgIKAg4GDgYSChIKEgYSBhIGDgYOBgoGBgICAgICAgIGAgYCBgIGAgoGCgYKBgoGCgoOCg4KEgoSCg4KDgYOBgoGDgYOBg4GCgoKBgYKAgYCBgIF/gH+AfoB9gHyAen95fXF9cn50fnZ/d395gHqAe4B8gH2Af4GAgoOEh4aLhYyDioGGf4N/gn6CfoJ+gn6BfoB+gH6Af4GAgoCCgIGAgYCBgIKBg4GDgYSBhIGDgYOBg4CDgIKAgYCBgICAgICAgIGAgYCBgIGAgYCBgIGBgoGCgYKBg4GDgYOBg4GDgYOBg4GDgYOBg4GCgYKBgYGAgYCBgIF/gH+AfoB9f3t/eH52fXF9cn50fnZ/d394f3mAeoB8gH2AfoGBg4WFioaMhIqCh4CEgIN/gn+Cf4J/gX+Bf4B/gH+BgIGAgoCBgIGAgYCBgIKAgoCDgYOAg4CDgIKAgoCCgIGAgYCAgICAgICBgIGAgYCAgICAgICAgIGAgYGCgYKBgoGCgYKBgoGDgYOBg4GDgYOBg4GCgYKBgYGAgYCBgIF/gH+Afn98f3l+d351fXF+cn5zfnV+dn93f3h/eYB7gH2AfoKBhIaFioSJgoeAhICDgIOAg4CCgIKAgoCBgICAgICAgIGAgICAgICAgICBgIGAgYCBgIKAgoCBgIGAgYCBf4GAgYCAgICAgICAgIGAgICAgICAgICAgIGAgYCCgIKAgYGCgYKAgoCDgIOBg4GDgYOBgoGCgIKAgYGBgYCBgIF/gX+AfX96fnh+d353fXB+cH5yfnR+dX52f3d/eIB6gHyBfoKCg4WDh4KGgYSBhICDgIOBg4GDgYKAgYCAgH+Af4B/gH+Af4B/gH+Af4CAgICAgICAgICAgICAgIB/gH+Af4B/gH+Af4B/gH+Af4CAgICAgICAgICAgIGAgYCBgIGAgYCCgIKAgoCDgIOAhICDgIOAgoCCgIKAgYGBgYGBgIF/gH6AfH56fnl/eYB6fW99b35xfnJ+c351fnZ/d395gHyBfoKCgoSChIGEgYOBg4GDgYSBhIKEgYKAgIB+f31/foB+gH6AfYB9gH6AfoB+gH+Af4B/gH+Af4B/f39/f39/foB+gH+Af4B+gH6AfoB/gH+Af4B/gH+Af4F/gX+BgIGAgoCCgIKAg4CDgIOAhICDgIOAgoCCgIKBgYGBgYGBgIF/gH5/fH96f3qAe4B8fW19bn1vfXB+cn5zfnR+dn94gHyBf4KCgoOCg4KDgoOCg4KEgoSChIKDgYCAfX98f3t/fH98f3yAfIB8gHyAfYB9gH6AfoB+gH6AfoB+f35/f35/fn9+f35/fn99f31/fYB+gH6Af4B/gH+Bf4F/gX+Bf4J/gn+Df4N/g3+Df4SAhICEgIOAgoCCgIKBgoGBgYGBgIF/gH6AfYB8gHyAfIB8fGx8bXxufW99b31xfXJ+dX95gH2BgIKCgoKCgoKDgoOCg4OEg4SCg4GBgH1/e356fnp+en96f3uAe4B7gHuAfIB8gH2AfYB9gH2AfX99f35+fn5+fn5+fn5/fX98f3x/fIB9gH2AfoB/gX+Bf4F/gX+Cf4J/gn+DfoN+hH+Ef4R/hICDgIOAgoCCgIKBgoGCgYGBgYGAgX+AfoB+gH2AfYB9e2x7bHxsfG19bX1ufXF+dn97gYCCgoKCg4KDgoODg4ODg4OEg4OCgYB9f3p/eX54fnl+eX95f3qAeoB6gHuAe4B7gHuAe4B8gHx/fH99fn1+fX59fn5+fn1+fH58f3x/fIB8gH2AfoB+gX6CfoJ/gn+Cf4N+g36DfoN+hH6EfoR/g3+DgIOAgoCDgYOBg4GDgYOCgoGBgYCBgIB/gH6AfYB9emx7bHxsfGx8bHxtfXJ+eYB+gYGCgoKCg4KDg4ODg4ODhIODgoGAfX95f3d/d353fnd/eH94f3mAeX95f3l/eX96f3qAen96f3t/e358fnx+fH59fX19fXx+fH58fnx/fH99gH2AfoF+gX6CfoJ+g36DfoJ+gn6CfoN+hH6EfoN+g3+Df4OAg4CDgYSBhYKGgoWCg4GBgYCBgICAgH+AfoB+emx6bHtse2x7bHxufnZ/fIB/gYGBgYKCg4KEg4SDhISDg4KAgHx/eH92f3Z/dn92f3Z/d393f3h/eH94f3h/eH94f3l/eX95f3p+en57fnt+fH18fXx8fXx9fH18fnx+fH99f32AfYB+gX6BfoJ9g32DfYJ9gn6BfoJ+gn6DfoN+gn+Cf4OAg4CEgYaDiIOIg4aBg4GBgYCBgICAgH+Bf4F+emx6bHpse2x8bH10f3qAfoCAgICBgYKCg4KDg4SDg4OCgIB8f3h+dX50f3R/dH91f3Z/dn93f3d+d352fnZ+dn53fnd+eH55fnl+eX16fXp9e317fHt8fHx8fHx8fXx+fX59f31/fYB9gH2BfYJ8gnyCfIJ9gX6BfoF+gX6CfoJ/gn+Cf4KAg4GFgoiEioOJgoaBg4CBgICAgICAgICBf4F/emx6bHpse2x9cn55f32Af4B/gICBgIKBg4KDg4OCgn+Aen92fnR+c35zfnJ/c390f3V/dn92f3Z+dX51fnV+dX51fnZ+d314fXh9eH15fXl8enx6fHt8e3x7fHt8fHx9fX59fn1/fX99gHyBfIF7gXuBe4F8gX2AfYB+gX6BfoF/gX+Cf4KAhIGGg4mDiYKHgYSAgoCBgICAgICAgICBgIF/eWx6bHtsfXF+eIB8gH6AfoB/gYCBgIKBgoGCgYF+gHl+dH5yfnJ+cn5xfnF/cn9zf3R/dH90fnR+dH50fnN+dH50fXV9dn12fXd9eHx4fHl7eXt5e3p7ent6e3p8e3x8fX19fn1/fIB8gHuAe4B6gHqAeoB7gHyAfYB9gH6BfoF+gX+Bf4KAhIKGgoiChoGEgIKAgoCBgICAgICAgICBf4F/emx6bH1wf3eAfIB9gX6BfoF/gYCCgIKAgn+BfH93fnJ9cH1vfm9+b35wfnB/cX9yfnJ+c35zfnJ+cn5yfnJ+c35zfXR9dXx1fHZ8d3x3e3h6eHp4enl7eXt5e3l8enx8fX19fnx+fH97gHqAeoB6gHp/en96f3t/fIB9gH2AfoB+gX+Bf4KAhIGFgYWAg4CCgIKAgYCBgICAgICAgICAf4F/e2x9b393gHyBfYF9gX6BfoF/gn+CgIJ/gXt/dX1wfG18bX1tfW1+bn5vfnB+cH5xfnF+cX5wfnB+cH5xfnF+cn1yfXN8dHx1fHV7dXt2end6d3p3end6eHp4e3l7enx7fHx8fXx+e396f3p/en96f3p/en96f3t/fH98f32AfYB+gX6Cf4KAg4CDgIKAgoCCgIGAgYCAgICAgICAgICAf4B/fnR/d4B8gX2BfoJ+gn6Cf4J/gn+CfoB5fnJ9bHxsfGx8bHxsfWx+bX5ufm9+cH5wfnB+cH5vfm9+b35vfnB9cX1xfHJ8c3x0e3R6dHp0enV6dnp2enZ6d3p3enh7eXx7fHx8fXt9en56fnp+en96fnp+en56fnt+fH58fnx/fYB9gX6CfoJ/gX+Bf4F/gX+BgIGAgYCAgICAgICAgICAf4B/gHuBfIF+gn6Cf4J/gn+DgIOAgn6AeX5xfGx7bHtsfGx8bH1sfWx9bH5tfm5+bn5ufm5+bn5ufm5+bn1ufW99cHxxfHJ8cntyenJ6cnpzeXR5dHl1enV6dnp2end7eXt6e3t6fHp8enx5fXl9en56fnp+en57fXt+fH58fnx/fYB9gH2BfYB9gH6AfoB/gH+Bf4CAgICAgICAgICAgICAgICAgX2BfYJ+gn6Df4J/goCDgIOAgn1/dXxse2x6bHtsfGx9bH1sfWx9bH5tfm1+bX5ufm5+bn5ufm59bn1ufG58b3xxfHF7cntxenF6cXlyeXN5dHl0eXV5dXl2end7eXt6enp6e3p7eXx5fHl9en16fXp9en17fXt9fH18fnx+fYB9gH2AfX99f31/foB+gH+Af4B/gICAgICAgICAgICAgICA' };
+const EVENTS = {
+  A: [
+    { v0: -215, s: 0.8, fa: 2, fb: 40, k: [2.9, 1.5, 2.7, 7.7, 34.8, 49.7, 45.4, 38.7, 27.7, 22.3, 19.5, 10, 2.6] },
+    { v0: -190, s: 0.8, fa: 38, fb: 90, k: [3, 2.4, 1.7, 2.2, 2.1, 6.6, 19.9, 29.5, 26.5, 23.5, 19.7, 17.1, 11.8, 7.2, 4.9, 2.6, 1.6, 1.7] },
+    { v0: -663.2, s: 3.4, fa: 124, fb: 178, k: [0.2, 0.2, 0.3, 0.8, 4.5, 17.5, 42, 43.9, 37.9, 33.7, 27.1, 21.4, 17.1, 11.3, 8.5, 6.9, 3.5, 3, 1.5] },
+  ],
+  B: [
+    { v0: -451.9, s: 13.57, fa: -12, fb: 48, k: [0, 0, 17.1, 58.9, 63.4, 63.8, 61.4, 57.5, 50.6, 50.5, 52, 56.3, 56.8, 56.6, 54.5, 50.5, 43.7, 23.5, 6.4, 0.9, 0] },
+    { v0: -1002.6, s: 13.4, fa: 26, fb: 90, k: [0, 0, 0, 8.1, 52.1, 60.9, 62.1, 61.7, 55.2, 45.7, 42.1, 43.6, 48.6, 51.7, 50.3, 50.1, 45.4, 38.2, 28.2, 7.8, 0.6, 0.2] },
+    { v0: -2151.7, s: 13.56, fa: 114, fb: 172, k: [0, 0, 3.7, 43.5, 56.3, 55.9, 57.4, 58.7, 52.5, 52.2, 56.6, 60.2, 60.2, 59.3, 55.7, 51.8, 41.5, 10.8, 3.4, 1.5] },
+  ],
+  L648: [
+    { v0: -452.4, s: 13.24, fa: -24, fb: 52, k: [0, 0, 0, 24.2, 39.8, 40.7, 39.3, 30.8, 24, 20.7, 17, 11.7, 10, 9.9, 11.3, 14.3, 18.1, 23.6, 28.5, 36.1, 41.4, 43.5, 42.8, 40.3, 15.6, 0] },
+    { v0: -1019.4, s: 13.44, fa: 20, fb: 96, k: [0, 0, 10.7, 37.6, 41.5, 42.9, 39.1, 31.8, 23.5, 19.7, 16.1, 11.9, 10.8, 12.5, 14.3, 20, 25.2, 30.1, 36.6, 42.1, 41.5, 43, 40.2, 29.7, 0, 0] },
+    { v0: -2098.3, s: 13.06, fa: 102, fb: 180, k: [2.8, 1.9, 2.6, 11.5, 40.6, 44.4, 43.2, 38.7, 27.6, 22.4, 18.2, 12.4, 10, 10.8, 11.4, 15, 18.8, 23.4, 29.2, 35, 40.2, 42.2, 42.4, 42.2, 33.8, 0, 0] },
+  ],
+  L973: [
+    { v0: 156.1, s: -12.57, fa: 8, fb: 102, k: [0, 0, 0, 19.2, 33.4, 44, 44.6, 39.5, 32.3, 25.8, 19.6, 16, 12.8, 8.3, 7.7, 6.4, 5, 5.6, 6.8, 8.9, 10.6, 11.2, 14.3, 17.4, 20.7, 27.1, 36.3, 43.4, 45.3, 53.6, 53.9, 5.4] },
+    { v0: 753.8, s: -13.59, fa: 54, fb: 134, k: [0, 3.5, 28.2, 45.5, 47.2, 46, 41.6, 30.6, 23.1, 19.9, 14.6, 10.7, 8.1, 6.4, 5, 5.2, 5.6, 7, 9.3, 8.9, 10.8, 13.3, 16.8, 24.3, 32.2, 40.4, 55.3] },
+    { v0: 1344.5, s: -13.84, fa: 96, fb: 182, k: [0, 0, 35.8, 46, 47.1, 46.4, 36.5, 26.4, 21.8, 18.1, 11.2, 10.2, 7.6, 5.8, 4.3, 3.7, 5.2, 5.3, 5.4, 7.8, 8.2, 10, 15.1, 23.9, 30.4, 40.5, 64.4, 348.2, 1181] },
+  ],
+  C: [
+    { v0: 168.1, s: -13.19, fa: 22, fb: 104, k: [0, 1.2, 33.5, 60.5, 66.2, 67.9, 64.9, 51.6, 37.5, 25.5, 19.7, 16.6, 17, 20.8, 24.7, 33.9, 40.7, 49.7, 52.3, 53.8, 52.8, 48.8, 31.4, 7.6, 0, 0, 0, 0] },
+    { v0: 696.4, s: -13.05, fa: 62, fb: 146, k: [0, 0, 10, 35.5, 50.9, 57, 55.3, 54.4, 44.6, 34.9, 25.9, 20.2, 19, 22.9, 30.8, 42, 50.3, 59.6, 63.5, 63.5, 59.6, 60.1, 50.7, 15.3, 0, 0, 0, 0, 0] },
+    { v0: 1194.9, s: -12.73, fa: 106, fb: 180, k: [0, 0, 27.3, 59.3, 67.3, 68.3, 66.7, 60.9, 50.4, 35.6, 24.7, 26, 26.4, 34.8, 44.2, 56.4, 64.6, 72.7, 73.3, 72.6, 70, 66.8, 53.4, 3, 0.1] },
+  ],
+  D: [
+    { v0: 85.3, s: -11.96, fa: 40, fb: 80, k: [0, 7.9, 33.8, 54.5, 56.3, 56.2, 55.5, 53.9, 49.2, 42.7, 34.3, 16.4, 4.7, 2.2] },
+    { v0: 534.6, s: -11.66, fa: 82, fb: 120, k: [0, 12.2, 39.4, 48.9, 51.3, 52.4, 52.7, 49.9, 45.2, 33.1, 16.7, 5.6, 4.4] },
+    { v0: 1081, s: -12.05, fa: 124, fb: 160, k: [0, 10.7, 26.3, 49.9, 57.2, 59.1, 57.4, 57.3, 43.5, 24.1, 7.6, 2.7, 21.8] },
+  ],
+};
+// @@FIN DATOS@@
+
+// ---------- Bordes de franja: u(t) = c + a·cos(w) + b·sin(w), w = 2π t / DUR ----------
+// E_A: borde tenue a la derecha del manojo A · E_B: borde con línea a la izquierda del manojo B · L648: línea brillante
+// (borde de la franja clara) · L973: línea con sombra a la derecha · CE: borde del manojo C · DE: borde del manojo D ·
+// F: borde de la franja oscura de la esquina inferior derecha. Son las anclas del perfil base (LUT).
+const EDGES = [[232, 5.9, 2.5], [438.6, -4.2, -1.6], [636.7, 11.6, 0.3], [986.7, -12.6, -0.6], [1198.4, -15.9, -0.1], [1494.3, 6.9, 0.7], [1701.6, -7.0, -0.4]];
+const UMAX = REF.w + REF.h - 2;                            // u = x + y va de 0 a 1768
+const REFANC = [0, ...EDGES.map((e) => e[0]), UMAX];
+
+// ---------- Manojos de líneas (u = c + R·cos(w − φ), mismo ciclo, cada línea desfasada ~36°) ----------
+// Sin luz, cada línea es un bisel: brillo suave (h) y, del lado +u, una sombra (d) que se recupera en ~15 u, como
+// capas de papel apiladas. Con luz, la línea se enciende fina y casi blanca.
+const L = (c, R, phi) => [c, R * Math.cos(phi * Math.PI / 180), R * Math.sin(phi * Math.PI / 180)];
+const BUNDLES = {
+  A: { lines: [[154.6, 16.8, -11.2], [188.8, 6.4, -18.5], L(223, 19.5, -107)], h: 6, d: 6 },              // arriba a la izquierda; se esconden tras E_A
+  B: { lines: [L(447, 16, 38), [467.9, 4.4, 14.7], [488.3, -5.0, 15.2], [509.3, -13.0, 9.5]], h: 6, d: 3 }, // en la franja clara; se esconden tras E_B
+  C: { lines: [[1112.2, 13.0, -9.4], [1134.1, 4.9, -15.3], [1155.9, -4.7, -15.3], [1177.5, -12.7, -9.4]], h: 5, d: 4 },
+  D: { lines: [[1389.9, 23.0, -16.1], [1427.9, 9.0, -26.2], L(1466, 27.8, -107), L(1504, 27.8, -143)], h: 6, d: 5 }, // se esconden tras DE
+};
+const LINES = [];
+for (const [name, b] of Object.entries(BUNDLES)) b.lines.forEach((l) => LINES.push({ l, b: name }));
+const NL = LINES.length;                                  // 15
+
+// ---------- Luces: una corriente por manojo o línea suelta ----------
+// cen: de qué se toma el centro (u) · w: medio ancho del núcleo del halo (u)
+// sh: caída a los lados del núcleo [ancho de la gaussiana, escala de la cola exponencial, peso de la gaussiana]
+// gain, off: calibración contra el original (halo = gain · (brillo medido − off); off descuenta el aporte de las líneas encendidas)
+const STREAMS = {
+  A: { cen: () => mean(posOf('A')) + 8, w: 22, sh: [20, 50, 0.6], gain: 0.885, off: 3.2 },
+  B: { cen: () => mean(posOf('B')) - 15, w: 32, sh: [20, 50, 0.6], gain: 1.0, off: 6.8 },
+  L648: { cen: () => anc[3], w: 4, sh: [14, 90, 0.5], gain: 1.35, off: 6.2 },
+  L973: { cen: () => anc[4], w: 4, sh: [14, 90, 0.5], gain: 1.46, off: 6.0 },
+  C: { cen: () => (sum(posOf('C')) + anc[5]) / 5, w: 40, sh: [20, 50, 0.6], gain: 0.77, off: -7.1 },
+  D: { cen: () => anc[6] - 65, w: 50, sh: [20, 50, 0.6], gain: 1.11, off: 6.2 },
+};
+const NEV = Object.values(EVENTS).reduce((a, e) => a + e.length, 0);   // 18
+
+// ---------- Texturas de datos ----------
+const b64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+const lutRGB = b64(LUT64), NU = lutRGB.length / 3;
+const lutData = new Uint8Array(NU * 4);
+for (let i = 0; i < NU; i++) { lutData.set(lutRGB.subarray(i * 3, i * 3 + 3), i * 4); lutData[i * 4 + 3] = 255; }
+const lutTex = new THREE.DataTexture(lutData, NU, 1, THREE.RGBAFormat);
+lutTex.magFilter = lutTex.minFilter = THREE.LinearFilter; lutTex.needsUpdate = true;
+const sh = b64(SHADE.b64), shData = new Uint8Array(SHADE.w * SHADE.h * 4);
+for (let i = 0; i < SHADE.w * SHADE.h; i++) { shData[i * 4] = 128; shData[i * 4 + 1] = sh[i * 2]; shData[i * 4 + 2] = sh[i * 2 + 1]; shData[i * 4 + 3] = 255; }
+const shTex = new THREE.DataTexture(shData, SHADE.w, SHADE.h, THREE.RGBAFormat);
+shTex.magFilter = shTex.minFilter = THREE.LinearFilter; shTex.needsUpdate = true;
+
+// ---------- Renderer ----------
+const canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, preserveDrawingBuffer: !Q.has('play') });
+renderer.setPixelRatio(Q.has('play') ? Math.min(2, devicePixelRatio) : 1);
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+const scene = new THREE.Scene();
+const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+const U = {
+  uRes: { value: new THREE.Vector2(1, 1) }, uK: { value: 1 }, uDim: { value: DIM }, uLineK: { value: LINEK }, uShade: { value: SHADEK },
+  uX3: { value: Q.has('x3') ? 1 : 0 },
+  uLut: { value: lutTex }, uSh: { value: shTex },
+  uAnc: { value: new Array(9).fill(0) },
+  uLine: { value: new Array(NL).fill(0) },
+  uEv: { value: Array.from({ length: NEV }, () => new THREE.Vector4()) },
+  uEvS: { value: Array.from({ length: NEV }, () => new THREE.Vector4(10, 20, 50, 0.6)) },
+};
+const mat = new THREE.ShaderMaterial({
+  uniforms: U, depthTest: false, depthWrite: false,
+  vertexShader: `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: `
+    uniform vec2 uRes;
+    uniform float uK, uDim, uLineK, uShade, uX3;
+    uniform sampler2D uLut, uSh;
+    uniform float uAnc[9];
+    uniform float uLine[${NL}];
+    uniform vec4 uEv[${NEV}];                       // (u del centro, v del centro, amplitud del halo, encendido de las líneas)
+    uniform vec4 uEvS[${NEV}];                      // forma del halo: (medio ancho del núcleo, gaussiana, cola, peso)
+    const float REFANC[9] = float[9](${REFANC.map((v) => v.toFixed(2)).join(', ')});
+    const float NU = ${NU.toFixed(1)}, ISQ2 = 0.70710678;
+    const vec3 HALO = vec3(0.0, 0.46, 1.0);        // color del halo medido (aporte sobre el fondo)
+    const vec3 LITC = vec3(65.0, 88.0, 155.0);      // color de una línea encendida (medido: satura cerca de este valor)
+    const vec3 BUMPC = vec3(0.7, 0.6, 1.0);         // brillo del bisel (por unidad de h)
+    const vec3 SHC = vec3(0.0, 0.5, 1.0);           // sombra del bisel (por unidad de d)
+    const float BH[4] = float[4](${BUNDLES.A.h.toFixed(1)}, ${BUNDLES.B.h.toFixed(1)}, ${BUNDLES.C.h.toFixed(1)}, ${BUNDLES.D.h.toFixed(1)});
+    const float BD[4] = float[4](${BUNDLES.A.d.toFixed(1)}, ${BUNDLES.B.d.toFixed(1)}, ${BUNDLES.C.d.toFixed(1)}, ${BUNDLES.D.d.toFixed(1)});
+
+    // u del cuadro -> coordenada de franja (las anclas son los bordes en movimiento)
+    float toStrip(float u) {
+      for (int i = 0; i < 8; i++) {
+        if (u < uAnc[i + 1] || i == 7) {
+          float t = (u - uAnc[i]) / max(uAnc[i + 1] - uAnc[i], 1.0);
+          return REFANC[i] + t * (REFANC[i + 1] - REFANC[i]);
+        }
+      }
+      return u;
+    }
+    // mesetas a lo largo de la diagonal: el halo (FWHM ≈ 195 en v) es más corto que el tramo de línea encendida (≈ 220)
+    float along(float dv) { float q = dv / 107.0; q *= q; return exp(-q * q); }
+    float alongLit(float dv) { float q = dv / 120.0; q *= q; return exp(-q * q); }
+    float across(float du, vec4 S) { float d = max(abs(du) - S.x, 0.0); return S.w * exp(-d * d / (S.y * S.y)) + (1.0 - S.w) * exp(-d / S.z); }
+    float acrossLit(float du, float w) { float d = max(abs(du) - w, 0.0); return exp(-d * d / 1600.0); }
+    float core(float du, float aa) { float d = du * ISQ2; float s = max(0.85, aa * 0.6); return exp(-d * d / (s * s)) + 0.12 * exp(-d * d / 9.0); }
+
+    void main() {
+      vec2 px = gl_FragCoord.xy;
+      vec2 p = vec2((px.x - uRes.x * 0.5) / uK + ${(REF.w / 2).toFixed(1)}, (uRes.y - px.y) / uK);
+      float aa = 1.0 / uK;
+      float u = p.x + p.y, v = p.y - p.x;
+
+      // fondo: perfil medido de las franjas + sombreado 2D de baja resolución
+      float s = clamp(toStrip(u), 0.0, NU - 1.0);
+      vec3 col = texture2D(uLut, vec2((s + 0.5) / NU, 0.5)).rgb * (255.0 / 3.0);
+      vec3 shd = (texture2D(uSh, vec2(p.x / 16.0 / ${SHADE.w.toFixed(1)}, p.y / 16.0 / ${SHADE.h.toFixed(1)})).rgb * 255.0 - 128.0) * 0.5;
+      col += vec3(0.0, shd.g, shd.b) * uShade;
+
+      // luces: halo y campo que enciende las líneas
+      float G = 0.0, GL = 0.0;
+      for (int e = 0; e < ${NEV}; e++) {
+        vec4 ev = uEv[e];
+        if (ev.z <= 0.0 && ev.w <= 0.0) continue;
+        float a = ev.z * along(v - ev.y);
+        G += a * across(u - ev.x, uEvS[e]);
+        GL += alongLit(v - ev.y) * ev.w * acrossLit(u - ev.x, uEvS[e].x);
+      }
+      col += HALO * G * uDim;
+      float lit = clamp(GL, 0.0, 1.0) * min(uDim, 1.0);
+
+      // líneas de los manojos (cada una se esconde al pasar el borde de su franja)
+      for (int i = 0; i < ${NL}; i++) {
+        float du = u - uLine[i];
+        if (du < -14.0 || du > 40.0) continue;
+        float vis = 1.0; int b = 2;
+        if (i < 3)       { vis = smoothstep(1.5, -1.5, uLine[i] - uAnc[1]); b = 0; }   // se esconde tras E_A
+        else if (i < 7)  { vis = smoothstep(-1.5, 1.5, uLine[i] - uAnc[2]); b = 1; }   // tras E_B
+        else if (i >= 11){ vis = smoothstep(1.5, -1.5, uLine[i] - uAnc[6]); b = 3; }   // tras el borde de D
+        float bump = exp(-pow((du + 0.5) / 3.0, 2.0));
+        float shadow = smoothstep(1.0, 5.0, du) * exp(-max(du - 5.0, 0.0) / 12.0);
+        col += (BUMPC * BH[b] * bump - SHC * BD[b] * shadow) * vis * uLineK;
+        float c = core(du, aa) * vis;
+        col = mix(col, max(col, LITC), clamp(c, 0.0, 1.0) * lit);
+      }
+      // líneas de borde (su brillo base ya está en el perfil): solo se encienden con la luz
+      for (int i = 2; i < 7; i++) {
+        float du = u - uAnc[i];
+        if (abs(du) > 12.0) continue;
+        col = mix(col, max(col, LITC), clamp(core(du, aa), 0.0, 1.0) * lit);
+      }
+
+      col /= 255.0;
+      if (uX3 > 0.5) col = vec3(min(1.0, col.r * 3.0), min(1.0, col.g * 3.0), min(1.0, (col.b * 255.0 - 30.0) * 2.5 / 255.0 + 30.0 / 255.0));
+      col += (fract(sin(dot(px, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;   // tramado
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+});
+const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat); quad.frustumCulled = false; scene.add(quad);
+
+// ---------- Tiempo ----------
+const sum = (a) => a.reduce((x, y) => x + y, 0), mean = (a) => sum(a) / a.length;
+let anc = REFANC.slice(), linePos = new Array(NL).fill(0);
+const posOf = (b) => LINES.map((l, i) => (l.b === b ? linePos[i] : null)).filter((x) => x !== null);
+const wave = (e, w) => e[0] + WAVE * (e[1] * Math.cos(w) + e[2] * Math.sin(w));
+// rango visible de v a lo largo de la diagonal u (dentro del cuadro de referencia)
+const visRange = (u) => [u <= REF.w - 1 ? -u : u - 2 * (REF.w - 1), u >= REF.h - 1 ? 2 * (REF.h - 1) - u : u];
+const alongJS = (dv) => { const q = (dv / 107) ** 2; return Math.exp(-q * q); };
+// Catmull-Rom sobre los brillos medidos cada 3 cuadros
+const keyAt = (k, x) => {
+  const i = Math.floor(x), f = x - i, g = (j) => k[Math.max(0, Math.min(k.length - 1, j))];
+  const p0 = g(i - 1), p1 = g(i), p2 = g(i + 1), p3 = g(i + 2);
+  return Math.max(0, 0.5 * (2 * p1 + (-p0 + p2) * f + (2 * p0 - 5 * p1 + 4 * p2 - p3) * f * f + (-p0 + 3 * p1 - 3 * p2 + p3) * f * f * f));
+};
+
+function seek(sec) {
+  const T = (((sec % DUR) + DUR) % DUR), w = TAU * T / DUR, fr = T / DUR * NF;   // fr: cuadro del original (0..168)
+  anc = [0, ...EDGES.map((e) => wave(e, w)), UMAX];
+  linePos = LINES.map((l) => wave(l.l, w));
+  U.uAnc.value = anc; U.uLine.value = linePos;
+  let e = 0;
+  for (const [name, list] of Object.entries(EVENTS)) {
+    const st = STREAMS[name], uc = st.cen(), [vmin, vmax] = visRange(uc);
+    for (const ev of list) {
+      // tiempo local de la luz: el cuadro equivalente (mod 168) que cae dentro de su vida [fa, fb]
+      let F = null;
+      for (const c of [fr, fr - NF, fr + NF]) if (c >= ev.fa && c <= ev.fb) { F = c; break; }
+      const out = U.uEv.value[e];
+      if (F === null) { out.set(0, 0, 0, 0); e++; continue; }
+      const vc = ev.v0 + ev.s * F;
+      const key = keyAt(ev.k, (F - ev.fa) / 3);
+      // si el centro está fuera del cuadro, lo medido fue solo la cola visible: se compensa
+      const off = vc < vmin ? vmin - vc : vc > vmax ? vc - vmax : 0;
+      const amp = Math.max(0, key - st.off * Math.min(1, key / 15)) / Math.max(0.67, alongJS(off)) * st.gain * GLOW;
+      const lit = Math.min(1, key / 14);                // las líneas se encienden casi por completo aun con luces tenues
+      out.set(uc, vc, amp, lit); U.uEvS.value[e].set(st.w, ...st.sh); e++;
+    }
+  }
+  renderer.render(scene, camera);
+}
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false);
+  const buf = renderer.getDrawingBufferSize(new THREE.Vector2());
+  U.uRes.value.copy(buf); U.uK.value = buf.y / REF.h;     // se escala por altura; en pantallas más angostas se recortan los lados
+}
+
+resize();
+let lastT = qn('t', 0);
+addEventListener('resize', () => { resize(); seek(lastT); });
+window.DUR = DUR;
+window.seek = (s) => { lastT = s; seek(s); };
+window.stats = { lines: NL, edges: EDGES.length, lights: NEV, lut: NU };
+window.seek(lastT);
+if (Q.has('play')) {
+  const t0 = performance.now() - lastT * 1000;
+  const loop = (now) => { window.seek(((now - t0) / 1000) % DUR); requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy Policy Wave</title>
+<!--
+  Réplica del banner "Privacy Policy" (ref/: cuadros del video original de 8 s, 1306×478, 30 fps).
+  Una lámina de puntos (rejilla de columnas y filas) que ondula, azul con puntos lavanda y magenta,
+  con profundidad de campo, sobre azul noche rgb(7, 8, 38). Las columnas no se mueven en x; solo
+  cambian las alturas de las filas. De arriba hacia abajo, la lámina tiene tres tramos:
+    · cortina: del borde cercano E (arriba) a la cresta C; las filas van apretadas y las columnas se
+      leen como trazos verticales (arriba a la izquierda entre 1 y 4 s);
+    · cara: de la cresta C al inicio de las cintas F; filas abiertas, se ven los puntos sueltos;
+    · cintas: de F hacia abajo, muy desenfocadas, se pliegan en cintas azules y magenta.
+  E, C y F son curvas en px del cuadro de referencia, medidas en el original cada segundo en x = 0, 200, …,
+  1000 (tabla KEYS). Se interpolan con Catmull-Rom en x y, en el tiempo, con Catmull-Rom periódica de
+  8 muestras, así que t = 8 es exactamente t = 0. Encima van ondas pequeñas con un número entero de vueltas
+  por loop. El borde derecho es un fundido oblicuo: arriba termina en x ≈ 560 y abajo en x ≈ 950.
+  Render: puntos (THREE.Points) con tamaño según el desenfoque de su fila, sumados con mezcla aditiva en
+  un buffer flotante; un pase final satura suave hacia el lavanda medido, pone el fondo y tramado.
+  Parámetros: ?play · ?t=2 · ?dim=1 (brillo) · ?seed=7 (colores) · ?density=1 (columnas y filas)
+              · ?size=1 (tamaño del punto) · ?blur=1 (desenfoque de las cintas) · ?mag=1 (proporción magenta)
+              · ?wob=1 (ondas pequeñas) · ?gain=0.38 · ?gc=0.8 / ?gm=1.5 / ?gf=1.1 (brillo de cortina, cara y cintas)
+              · ?ps=4.2 (punto nítido, px) · ?k=22 (desenfoque máximo de las cintas, px) · ?ex=1.5 · ?x3 (vista aclarada)
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: rgb(7, 8, 38); overflow: hidden; }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+</style>
+<script type="importmap">{ "imports": { "three": "./node_modules/three/build/three.module.js" } }</script>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<script type="module">
+import * as THREE from 'three';
+THREE.ColorManagement.enabled = false;                    // los colores medidos se usan tal cual
+
+const Q = new URLSearchParams(location.search);
+const qn = (k, d) => (Q.has(k) ? Number(Q.get(k)) : d);
+const REF = { w: 1306, h: 478 };
+const DUR = 8;
+const DIM = qn('dim', 1), SEED = qn('seed', 7), DENS = qn('density', 1), SIZE = qn('size', 1), BLUR = qn('blur', 1), MAGQ = qn('mag', 1), WOB = qn('wob', 1);
+
+function mulberry32(a) { return () => { a |= 0; a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+const rnd = mulberry32(SEED);
+
+// ---------- Curvas medidas en el original (y en px de referencia en x = 0, 200, 400, 600, 800, 1000) ----------
+// Una fila por segundo (t = 0 … 7). E: borde cercano (arriba). C: cresta. F: comienzo de las cintas.
+const KEYS = {
+  E: [
+    [118, 112, 140, 180, 220, 260],
+    [120, 115, 125, 160, 200, 240],
+    [112, 98, 80, 92, 130, 170],
+    [132, 92, 68, 82, 120, 160],
+    [150, 95, 80, 100, 140, 180],
+    [160, 122, 130, 170, 200, 230],
+    [272, 228, 206, 184, 192, 228],
+    [142, 136, 168, 196, 220, 240],
+  ],
+  C: [
+    [298, 262, 248, 264, 300, 330],
+    [318, 270, 230, 244, 290, 330],
+    [326, 256, 215, 250, 300, 330],
+    [350, 292, 246, 262, 305, 335],
+    [345, 300, 265, 282, 330, 350],
+    [264, 214, 202, 192, 230, 280],
+    [290, 240, 218, 198, 205, 240],
+    [298, 266, 228, 204, 215, 250],
+  ],
+  F: [
+    [336, 354, 356, 344, 312, 320],
+    [346, 360, 352, 340, 312, 320],
+    [352, 368, 360, 332, 304, 312],
+    [358, 380, 378, 346, 322, 332],
+    [348, 352, 356, 364, 378, 388],
+    [346, 348, 352, 364, 370, 380],
+    [346, 364, 382, 392, 380, 380],
+    [334, 346, 360, 368, 352, 352],
+  ],
+};
+// Reparto de las filas de la cortina por segundo: 0 = parejas (cortina llena, 2–4 s), 1 = apiladas en el
+// borde y en la cresta, con el medio ralo (como a los 0, 5 y 7 s).
+const CURTAIN = [0.6, 0.45, 0.1, 0.1, 0.2, 0.8, 0.5, 0.9];
+// Brillo de la cortina y de la cara por segundo (en el original la cortina se apaga de 5 a 7 s y la cara a los 4–5 s)
+const GCUR = [0.55, 0.7, 1.0, 1.0, 0.9, 0.45, 0.35, 0.4];
+const GFACE = [0.9, 1.0, 1.1, 0.9, 0.45, 0.4, 0.45, 0.7];
+// Catmull-Rom periódica en el tiempo: 6 valores por curva para el instante t
+function keysAt(t) {
+  const u = (((t % DUR) + DUR) % DUR), i = Math.floor(u), f = u - i;
+  const out = [];
+  for (const k of ['E', 'C', 'F']) {
+    const T = KEYS[k], p0 = T[(i + 7) % 8], p1 = T[i % 8], p2 = T[(i + 1) % 8], p3 = T[(i + 2) % 8];
+    for (let j = 0; j < 6; j++) {
+      const a = p0[j], b = p1[j], c = p2[j], d = p3[j];
+      out.push(b + 0.5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - d + f * (3 * (b - c) + d - a))));
+    }
+  }
+  for (const T of [CURTAIN, GCUR, GFACE]) { const p0 = T[(i + 7) % 8], p1 = T[i % 8], p2 = T[(i + 1) % 8], p3 = T[(i + 2) % 8];
+    out.push(Math.max(0, p1 + 0.5 * f * (p2 - p0 + f * (2 * p0 - 5 * p1 + 4 * p2 - p3 + f * (3 * (p1 - p2) + p3 - p0))))); }
+  return out;
+}
+
+// ---------- Rejilla ----------
+// Columnas: paso 12 px arriba (borde cercano), ~10 en la cresta y ~9 abajo (medido por autocorrelación),
+// convergiendo hacia x = 653 como en perspectiva. Filas: tramo cortina (NE), cara (NC) y cintas (NF).
+const NE = Math.round(70 * DENS), NC = Math.round(20 * DENS), NF = Math.round(64 * DENS);
+const XV = 653, P0 = 12 / DENS, XMIN = -420, XMAX = 1500;
+const NX = Math.floor((XMAX - XMIN) / P0) + 1, NR = NE + NC + NF;
+const N = NX * NR;
+const aPos = new Float32Array(N * 3), aCol = new Float32Array(N * 3), aRnd = new Float32Array(N);
+// Colores de los puntos (rgb − fondo, azul = 1), medidos por grupos de tono en el original
+const BLUE = [0.07, 0.15, 1.0], LAV = [0.42, 0.42, 1.0], MAG = [0.62, 0.12, 1.0];
+for (let i = 0, k = 0; i < NX; i++) for (let r = 0; r < NR; r++, k++) {
+  const seg = r < NE ? 0 : r < NE + NC ? 1 : 2;
+  const u = seg === 0 ? r / NE : seg === 1 ? (r - NE) / NC : (r - NE - NC) / (NF - 1);
+  const x = XMIN + i * P0;
+  aPos[k * 3] = x; aPos[k * 3 + 1] = seg + u; aPos[k * 3 + 2] = r;
+  // campo magenta suave en (x, fila): cintas de un solo tono; el borde cercano tira a magenta
+  const v = r / NR;
+  let m = 0.5 + 0.5 * Math.sin(x * 0.009 + v * 23 + 1.3) * Math.sin(x * 0.0041 - v * 9 + 0.4);
+  if (seg === 0) m = Math.max(m, 1 - u * 5);
+  m = Math.min(1, m * MAGQ);
+  const q = rnd(), g = 0.75 + 0.5 * rnd();
+  if (seg === 2) {
+    // cintas: tono continuo según el campo (azul ↔ magenta), sin sorteo por punto: el desenfoque las alisa
+    const mm = Math.max(0, Math.min(1, (m - 0.5) * 2.4));
+    for (let j = 0; j < 3; j++) aCol[k * 3 + j] = BLUE[j] + (MAG[j] - BLUE[j]) * mm;
+  } else {
+    const c = q < 0.8 - 0.7 * m ? BLUE : q < 0.93 - 0.45 * m ? LAV : MAG;
+    for (let j = 0; j < 3; j++) aCol[k * 3 + j] = c[j] * g;
+  }
+  aRnd[k] = rnd();
+}
+const geo = new THREE.BufferGeometry();
+geo.setAttribute('position', new THREE.BufferAttribute(aPos, 3));
+geo.setAttribute('aCol', new THREE.BufferAttribute(aCol, 3));
+geo.setAttribute('aRnd', new THREE.BufferAttribute(aRnd, 1));
+geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e6);
+
+// ---------- Renderer ----------
+const canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, preserveDrawingBuffer: !Q.has('play') });
+renderer.setPixelRatio(Q.has('play') ? Math.min(2, devicePixelRatio) : 1);
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+renderer.autoClear = false;
+
+const W2 = (6.283185307 / DUR).toFixed(6);               // una vuelta por loop
+const ptsU = {
+  uT: { value: 0 }, uK: { value: 1 }, uRes: { value: new THREE.Vector2(1, 1) }, uKey: { value: new Array(21).fill(0) },
+  uPS: { value: qn('ps', 4.2) * SIZE }, uGain: { value: qn('gain', 0.38) * DIM }, uBlur: { value: qn('k', 22) * BLUR },
+};
+const ptsMat = new THREE.ShaderMaterial({
+  uniforms: ptsU, depthTest: false, depthWrite: false, transparent: true,
+  blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
+  vertexShader: `
+    uniform float uT, uK, uPS, uGain, uBlur;
+    uniform vec2 uRes;
+    uniform float uKey[21];
+    attribute vec3 aCol;
+    attribute float aRnd;
+    varying vec3 vCol;
+    varying float vHard;
+    // curva clave c (0 = E, 1 = C, 2 = F) en x: Catmull-Rom sobre nudos cada 200 px (lineal fuera de 0..1000)
+    float key(int c, float x) {
+      float s = clamp(x / 200.0, 0.0, 5.0);
+      int i = int(min(floor(s), 4.0));
+      float f = s - float(i);
+      float p0 = 0.0, p1 = 0.0, p2 = 0.0, p3 = 0.0;
+      for (int j = 0; j < 6; j++) {
+        float v = uKey[c * 6 + j];
+        if (j == i - 1) p0 = v;
+        if (j == i) p1 = v;
+        if (j == i + 1) p2 = v;
+        if (j == i + 2) p3 = v;
+      }
+      if (i == 0) p0 = 2.0 * p1 - p2;
+      if (i >= 4) p3 = 2.0 * p2 - p1;
+      float y = p1 + 0.5 * f * (p2 - p0 + f * (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3 + f * (3.0 * (p1 - p2) + p3 - p0)));
+      if (x < 0.0) y += (x / 200.0) * (p2 - p1);
+      if (x > 1000.0) y += ((x - 1000.0) / 200.0) * (p2 - p1);
+      return y;
+    }
+    void main() {
+      float seg = floor(position.y + 1e-4), u = position.y - seg, row = position.z;
+      float x0 = position.x;
+      float ye = key(0, x0), yc = key(1, x0), yf = key(2, x0);
+      float y, v, sz;
+      float w = ${(WOB).toFixed(3)};
+      if (seg < 0.5) {
+        // cortina: filas que se aprietan contra la cresta (derivada 0 en C)
+        float ca = 1.6 + 12.0 * uKey[18];
+        float g = pow(u, ca) / (pow(u, ca) + pow(1.0 - u, ca));
+        y = ye + (yc - ye) * g;
+        y += w * 5.0 * sin(0.021 * x0 + 7.0 * u + ${W2} * uT + 0.8) * (1.0 - u);
+        y += w * 3.0 * sin(0.06 * x0 + 26.0 * u + ${W2} * 2.0 * uT) * u * u;   // ganchos de las columnas cerca de la cresta
+        v = 0.0;
+        sz = uPS * 1.25 + 1.3 * (1.0 - u);                // el borde cercano, apenas suave
+      } else if (seg < 1.5) {
+        // cara: filas abiertas que se separan al bajar
+        y = yc + (yf - yc) * pow(u, 1.1);
+        y += w * 3.0 * sin(0.017 * x0 - 5.0 * u + ${W2} * 2.0 * uT + 2.1) * u;
+        v = 0.3 + 0.2 * u;
+        sz = uPS;
+      } else {
+        // cintas: tramo lejano, se pliega en cintas y se desenfoca
+        float d = pow(u, 0.85);
+        y = yf + d * 175.0;
+        y += w * 30.0 * d * sin(0.0125 * x0 + 9.0 * u - ${W2} * uT + 0.5);
+        y += w * 14.0 * d * sin(-0.0071 * x0 + 13.0 * u + ${W2} * uT + 2.4);
+        y += w * 6.0 * d * sin(0.03 * x0 + 4.0 * u + ${W2} * 2.0 * uT + 1.0);
+        v = 0.5 + 0.5 * u;
+        sz = max(uPS, uBlur * pow(u, 0.5));
+      }
+      // columnas convergentes por profundidad de la fila: paso 12 px en el borde cercano, ~10 en la cara y ~9 abajo
+      float pitch = seg < 0.5 ? 1.0 - 0.08 * u : seg < 1.5 ? 0.92 - 0.08 * u : 0.84 - 0.1 * u;
+      float x = ${XV.toFixed(1)} + (x0 - ${XV.toFixed(1)}) * pitch;
+      // borde derecho oblicuo y suave (x ≈ 560 arriba, ≈ 950 abajo); borde cercano que entra suave
+      float xe = 560.0 + (y - 100.0) * 1.05 - (seg < 0.5 ? 140.0 * (1.0 - u) : 0.0);   // el borde cercano termina antes
+      float a = 1.0 - smoothstep(xe - 140.0, xe + 40.0, x);
+      if (seg < 0.5) a *= (smoothstep(0.0, 0.4, u) * 0.9 + 0.1) * ${qn('gc', 0.8).toFixed(3)} * uKey[19];
+      if (seg > 0.5 && seg < 1.5) a *= ${qn('gm', 1.5).toFixed(3)} * uKey[20];
+      a *= uGain * (seg > 1.5 ? 1.0 : 0.75 + 0.5 * aRnd) * pow(uPS / sz, ${qn('ex', 1.5).toFixed(2)}) * (seg > 1.5 ? ${qn('gf', 1.1).toFixed(3)} : 1.0);
+      // la cresta (filas pegadas a C) se ve más blanca y brillante, como en el original
+      float crest = seg < 0.5 ? smoothstep(0.85, 1.0, u) : (seg < 1.5 ? 1.0 - smoothstep(0.0, 0.12, u) : 0.0);
+      vCol = mix(aCol, vec3(0.55, 0.55, 1.0), 0.6 * crest) * a * (1.0 + 0.6 * crest);
+      vHard = clamp(uPS * 1.6 / sz, 0.0, 1.0);
+      gl_Position = vec4((vec2(x, y) - vec2(${(REF.w / 2).toFixed(1)}, ${(REF.h / 2).toFixed(1)})) * vec2(1.0, -1.0) * uK / (uRes * 0.5), 0.0, 1.0);
+      gl_PointSize = sz * uK;
+    }`,
+  fragmentShader: `
+    precision highp float;
+    varying vec3 vCol;
+    varying float vHard;
+    void main() {
+      vec2 q = gl_PointCoord * 2.0 - 1.0;
+      float r2 = dot(q, q);
+      if (r2 > 1.0) discard;
+      // punto nítido: disco suave; desenfocado: campana ancha
+      float a = mix(exp(-2.5 * r2) * (1.0 - r2), 1.0 - r2 * r2, vHard) * 1.6;
+      gl_FragColor = vec4(vCol * a, 1.0);
+    }`,
+});
+const pts = new THREE.Points(geo, ptsMat); pts.frustumCulled = false;
+const ptsScene = new THREE.Scene(); ptsScene.add(pts);
+const camDummy = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const rtA = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, format: THREE.RGBAFormat, depthBuffer: false });
+
+// Pase final: saturación suave por canal (lo muy brillante tiende al lavanda blanquecino medido,
+// máximos ≈ rgb(95, 92, 158)), fondo medido y tramado de ±0.5/255
+const outU = { uA: { value: rtA.texture }, uX3: { value: Q.has('x3') ? 1 : 0 } };
+const outMat = new THREE.ShaderMaterial({
+  uniforms: outU, depthTest: false, depthWrite: false,
+  vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: `
+    precision highp float;
+    varying vec2 vUv;
+    uniform sampler2D uA;
+    uniform float uX3;
+    const vec3 BG = vec3(7.0, 8.0, 38.0) / 255.0;
+    const vec3 MX = vec3(90.0, 86.0, 112.0) / 255.0;
+    void main() {
+      vec3 e = texture2D(uA, vUv).rgb;
+      vec3 col = BG + MX * (1.0 - exp(-e / MX));
+      if (uX3 > 0.5) col = vec3(min(1.0, col.r * 3.0), min(1.0, col.g * 3.0), min(1.0, (col.b * 255.0 - 30.0) * 2.5 / 255.0 + 30.0 / 255.0));
+      col += (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+});
+const outScene = new THREE.Scene();
+const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), outMat); quad.frustumCulled = false; outScene.add(quad);
+
+function seek(sec) {
+  const t = sec === DUR ? DUR : ((sec % DUR) + DUR) % DUR;
+  ptsU.uT.value = t % DUR;                                // todo es periódico con vueltas enteras: t = 8 es t = 0 exacto
+  ptsU.uKey.value = keysAt(t);
+  renderer.setRenderTarget(rtA);
+  renderer.setClearColor(0x000000, 1); renderer.clear();
+  renderer.render(ptsScene, camDummy);
+  renderer.setRenderTarget(null);
+  renderer.render(outScene, camDummy);
+}
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false);
+  const buf = renderer.getDrawingBufferSize(new THREE.Vector2());
+  rtA.setSize(buf.x, buf.y);
+  ptsU.uRes.value.copy(buf); ptsU.uK.value = buf.y / REF.h;   // se escala por altura y se centra
+}
+
+window.DUR = DUR;
+window.stats = { points: N, cols: NX, rows: NR };
+resize();
+let lastT = qn('t', 0);
+addEventListener('resize', () => { resize(); seek(lastT); });
+window.seek = (s) => { lastT = s; seek(s); };
+window.seek(lastT);
+window.ready = Promise.resolve();
+if (Q.has('play')) {
+  const t0 = performance.now() - lastT * 1000;
+  const loop = (now) => { window.seek(((now - t0) / 1000) % DUR); requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>

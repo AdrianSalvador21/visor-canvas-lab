@@ -1,0 +1,468 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Data Strategy HUD</title>
+<!--
+  Réplica del banner "Data Strategy And Analytics For AI-Ready Operations" (ref/: cuadros del video original de 8 s, 1302×478).
+  Un HUD de circuito en caleidoscopio sobre azul marino muy oscuro: el centro (x 400–900) es simétrico en espejo
+  horizontal y vertical; los costados son simétricos por rotación de 180° (lo de abajo a la izquierda reaparece
+  arriba a la derecha). El encuadre no se mueve: lo que anima es el encendido y apagado de cada grupo de elementos
+  (líneas punteadas, "husos" verdes, barra central de puntos, barras cian, hexágonos y tubos desenfocados).
+  El ritmo es el del original: cada grupo sigue la curva de brillo medida en su zona del video (15 muestras por segundo),
+  y la barra central además se llena por franjas (también medidas).
+  Coordenadas: px del cuadro de referencia (x a la derecha, y hacia abajo). El cuadro se escala por altura y se centra.
+  Técnica: cada grupo se dibuja una sola vez en un canal (R, G o B) de un canvas 2D, más una versión desenfocada
+  para el resplandor; un shader de pantalla completa los mezcla con su color y su brillo del instante. Los tubos,
+  las bandas y los paneles desenfocados (bokeh) se calculan por píxel en el mismo shader.
+  Loop determinista (window.seek): las curvas son periódicas (la muestra siguiente a la última es la primera).
+  Parámetros: ?play · ?t=2 · ?dur=8 · ?dim=1 (intensidad) · ?glow=1 (resplandor) · ?bokeh=1 (tubos y bandas desenfocados)
+              ?seed=1 (variación del polvo de puntos chicos)
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: #0b0c2a; overflow: hidden; }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+</style>
+<script type="importmap">{ "imports": { "three": "./node_modules/three/build/three.module.js" } }</script>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<script type="module">
+import * as THREE from 'three';
+THREE.ColorManagement.enabled = false;                    // los colores se usan tal cual (sRGB), sin conversión a lineal
+
+const Q = new URLSearchParams(location.search);
+const qn = (k, d) => (Q.has(k) ? Number(Q.get(k)) : d);
+const DUR = qn('dur', 8);
+const REF = { w: 1302, h: 478 };
+const W = REF.w, H = REF.h;
+const DIM = qn('dim', 1), GLOW = qn('glow', 1), BOKEH = qn('bokeh', 1), SEED = qn('seed', 1);
+
+// ---------- Curvas de brillo medidas en el original (0–100, 15 muestras por segundo, 120 por loop) ----------
+// Cada una es el brillo medio de la zona del elemento (sumando sus copias simétricas), de su mínimo (0) a su máximo (100).
+const ENV = {
+  sp458: [1,4,19,21,23,27,32,52,67,68,67,67,64,60,58,58,56,57,56,57,58,58,59,59,60,60,59,59,58,58,60,60,63,67,72,74,82,90,97,99,99,99,100,100,99,100,100,100,100,99,97,95,92,89,87,85,83,81,78,76,74,74,72,71,71,71,72,79,85,92,94,95,95,95,95,97,98,98,99,99,98,97,97,95,95,94,94,93,92,89,86,80,76,72,68,65,65,65,65,65,65,65,64,64,64,64,60,60,58,57,56,56,56,56,48,19,7,4,3,0],
+  sp242: [1,0,0,0,1,0,0,0,0,1,1,2,2,2,3,13,14,14,15,15,15,14,14,14,14,13,14,15,16,17,20,25,30,37,44,51,63,75,85,88,94,95,95,95,96,95,94,94,96,98,100,99,96,92,89,87,85,84,83,85,87,90,92,93,94,93,91,87,82,81,80,79,77,77,75,73,66,56,50,41,32,22,18,16,15,15,15,14,15,18,22,24,26,26,24,21,20,20,21,25,28,33,36,39,39,41,49,57,58,57,57,56,55,55,54,53,52,49,42,31],
+  sp355: [1,1,1,1,1,1,1,0,2,11,13,13,13,18,15,25,30,29,28,29,27,26,24,24,23,23,20,19,22,23,25,25,25,24,24,23,24,24,24,24,24,23,24,25,28,32,37,41,46,49,53,54,56,54,57,62,64,66,66,72,79,86,90,97,99,100,96,88,78,75,68,60,51,46,43,39,37,33,31,29,28,25,25,22,22,21,20,19,19,18,18,18,19,21,20,21,21,22,20,19,18,18,16,16,15,15,15,14,14,13,12,12,12,12,12,12,12,11,4,0],
+  vd165: [0,0,0,0,0,1,2,5,8,9,9,9,8,8,8,16,18,17,15,13,12,10,9,8,8,12,14,15,17,19,23,28,36,46,58,65,77,87,93,97,99,99,100,100,100,99,98,98,97,94,91,86,83,78,75,72,69,69,68,69,71,75,78,79,79,77,75,78,80,85,87,87,87,87,86,86,85,82,78,72,65,57,53,48,46,42,39,35,35,34,34,33,35,37,38,39,38,38,39,43,47,50,51,51,50,52,55,58,58,54,54,54,53,53,52,51,48,44,38,23],
+  cyanbar: [3,3,4,4,4,5,7,35,63,63,60,55,48,40,34,27,24,22,20,19,18,18,18,18,17,16,14,13,14,15,17,20,29,38,46,51,61,72,81,87,88,88,88,87,86,85,83,81,78,73,69,64,59,54,50,45,40,36,31,29,27,27,26,26,27,32,40,57,77,93,98,100,100,100,100,100,99,97,96,94,93,91,90,88,86,82,78,73,68,61,50,39,31,26,22,21,23,26,26,28,28,28,27,25,23,18,9,9,9,9,8,8,8,8,5,1,1,0,0,0],
+  diag: [10,12,14,19,24,34,47,53,54,56,56,58,59,61,62,63,61,56,47,33,27,21,18,15,12,9,8,6,5,5,5,6,8,12,18,24,33,41,52,57,64,67,77,81,83,85,84,84,84,84,88,90,95,95,99,100,97,97,95,94,92,91,87,70,44,31,26,27,30,40,46,49,49,49,49,49,50,49,49,44,40,35,31,26,23,19,17,14,13,13,16,24,34,47,54,53,48,51,51,49,47,45,38,23,3,1,0,0,0,0,0,1,0,0,0,1,1,1,1,2],
+  hdot: [0,0,0,1,1,1,1,2,2,2,2,2,2,2,2,19,21,18,13,9,8,5,4,4,4,4,5,5,7,9,14,18,21,28,39,48,66,83,94,98,100,100,100,98,98,96,95,94,94,95,97,98,99,97,95,95,93,92,90,89,88,90,90,91,90,87,83,80,76,76,74,74,74,75,75,74,69,61,54,45,34,23,19,14,14,14,16,18,24,28,32,36,38,39,35,29,26,26,25,25,26,28,30,32,34,41,53,62,62,62,62,62,62,62,62,61,60,58,53,32],
+  vd438: [2,3,7,15,28,39,45,47,49,51,51,53,54,56,58,60,62,63,62,61,62,61,62,62,61,58,58,56,57,56,58,61,68,72,76,75,77,75,77,78,80,82,86,88,92,96,98,100,100,98,97,94,92,89,88,84,79,74,66,63,59,59,56,55,54,57,58,60,60,61,61,62,62,65,68,75,81,84,87,87,86,83,80,77,75,71,70,65,63,56,54,50,52,54,55,57,60,64,66,69,68,67,65,59,55,51,46,37,26,19,17,17,17,17,16,13,7,5,5,0],
+  vd360: [3,3,3,3,3,3,3,0,1,12,15,14,13,13,12,14,19,24,33,39,42,39,38,38,37,37,37,34,39,41,45,45,45,46,46,45,41,39,41,43,43,43,45,46,46,47,47,48,49,50,52,52,52,51,54,62,63,68,66,69,77,80,84,89,90,95,94,94,94,96,97,100,99,97,93,90,89,84,83,80,78,72,73,70,70,68,69,68,69,69,72,69,69,69,67,66,62,57,40,38,37,37,39,40,37,38,36,36,35,35,34,35,31,30,30,30,29,26,15,10],
+  hex: [1,1,1,1,1,0,0,0,5,9,9,10,10,11,17,18,19,22,21,20,18,16,15,15,15,15,19,22,27,32,39,47,58,68,75,78,80,79,80,82,84,86,87,89,90,92,92,92,91,90,87,83,78,72,69,66,64,63,63,66,72,80,86,90,92,95,95,96,96,98,99,100,100,99,99,100,100,99,97,94,89,82,77,72,69,64,56,47,41,30,29,28,30,32,31,31,34,37,40,43,44,41,37,32,30,28,24,22,22,22,21,19,18,17,16,14,13,11,8,5],
+  trace: [8,12,13,16,18,23,27,32,33,34,35,36,37,39,40,41,41,39,37,31,27,22,20,18,18,19,20,19,20,20,21,23,26,29,32,34,41,45,52,57,59,62,68,70,72,75,76,78,79,81,84,87,92,92,95,97,97,97,97,98,99,100,99,93,79,66,56,52,48,49,48,47,47,47,47,47,47,46,46,44,43,40,39,37,36,33,31,27,27,27,28,31,37,45,47,44,40,40,40,39,37,37,33,27,20,18,18,17,14,10,10,9,9,8,8,7,4,2,0,1],
+  panel: [1,1,1,1,2,2,4,15,30,30,29,28,26,22,19,17,16,14,13,12,12,11,11,10,11,17,17,16,16,17,17,21,26,32,39,46,57,70,82,88,89,90,91,93,93,94,93,93,91,87,83,77,72,66,61,57,53,49,45,43,41,40,38,37,37,39,46,60,77,93,99,100,100,99,99,98,98,97,97,95,94,92,90,87,84,79,75,69,65,58,51,43,38,34,31,30,28,29,28,29,28,28,26,23,21,16,11,11,8,3,3,3,2,2,2,2,1,1,1,0],
+  pipe: [0,0,0,0,0,0,2,8,14,15,15,14,13,12,11,11,11,11,10,9,8,8,7,16,28,34,34,35,36,38,41,45,51,57,63,66,72,78,85,89,93,95,96,99,100,100,100,99,98,95,90,84,79,73,68,65,62,60,59,60,61,65,68,69,69,71,74,81,88,95,99,99,98,97,97,96,95,94,92,90,87,83,80,77,74,70,66,61,58,54,50,47,45,43,42,42,43,45,46,48,50,51,50,49,47,45,42,32,19,13,12,12,12,12,11,11,11,9,8,6],
+  band: [0,1,1,2,2,3,2,3,4,5,6,6,7,7,9,15,17,19,20,18,18,16,15,15,15,15,16,18,20,20,24,29,34,41,49,56,67,79,89,92,95,96,96,96,98,98,97,98,99,100,100,97,96,92,91,88,86,85,84,85,87,90,91,92,89,86,80,75,70,71,73,75,74,74,74,71,67,60,55,47,39,30,28,24,24,24,24,23,23,25,29,32,35,38,37,36,35,36,37,38,40,43,42,41,42,43,48,51,50,49,48,47,46,46,45,43,39,33,28,16],
+  cap: [0,6,8,8,8,8,9,29,55,60,60,58,54,50,45,41,36,32,28,24,22,19,17,16,15,13,11,9,11,12,18,24,32,40,49,56,67,77,85,89,92,92,92,91,91,88,85,83,81,76,72,66,60,53,48,44,38,35,31,31,33,37,39,42,45,52,60,73,87,95,99,100,99,100,100,100,100,99,99,98,97,96,96,95,92,89,84,79,74,67,59,50,42,37,34,36,37,41,43,44,45,45,44,43,41,35,18,16,15,11,3,1,1,1,1,1,1,1,1,1],
+};
+// Barra central: brillo por franja vertical (9 franjas de 15 px desde el centro y = 239 hacia los extremos), 15 cuadros por segundo
+const BAR = [
+[0,0,0,0,0,0,0,0,2],[1,1,1,1,1,0,0,1,2],[1,1,1,1,0,0,0,1,2],[1,1,1,1,0,0,0,1,2],[1,1,1,1,0,0,0,1,3],[1,1,1,1,0,0,1,1,5],[0,1,1,1,0,1,3,10,18],[0,1,1,4,9,16,21,25,28],
+[6,8,14,21,24,26,26,26,28],[14,14,17,22,24,26,24,26,28],[14,14,16,21,24,25,24,25,28],[14,13,15,20,23,24,23,23,28],[13,12,14,17,20,22,21,20,25],[14,12,12,15,16,18,18,19,24],[13,11,11,8,9,13,14,16,21],[12,12,10,7,7,8,11,12,17],
+[12,12,8,7,6,7,9,11,13],[9,10,7,5,5,6,6,9,9],[9,9,7,5,4,4,6,8,7],[6,6,5,4,3,4,4,6,4],[4,5,5,4,4,4,5,6,4],[3,4,4,4,4,3,3,4,2],[1,4,4,4,4,2,2,2,2],[1,3,4,4,4,2,1,2,2],
+[1,2,3,4,3,1,1,2,2],[1,2,3,4,2,1,1,2,2],[1,1,2,2,1,1,2,2,2],[1,2,2,1,1,1,1,1,1],[2,3,2,1,1,0,1,2,2],[3,3,2,1,0,0,2,2,2],[6,6,4,2,1,2,2,2,2],[10,9,6,2,1,2,5,6,4],
+[20,17,8,2,3,9,18,21,10],[28,24,11,4,6,16,30,35,18],[37,30,16,6,11,28,47,52,29],[50,42,22,10,18,43,68,73,38],[59,53,35,26,38,60,81,86,45],[59,56,44,44,59,77,90,95,47],[60,58,54,64,79,89,95,100,51],[61,62,65,78,86,91,95,100,55],
+[64,67,73,84,88,90,95,100,60],[65,69,74,84,88,89,94,99,64],[67,73,78,86,89,88,92,97,69],[67,73,78,87,89,87,90,95,73],[66,72,79,88,89,86,89,94,78],[63,69,78,88,88,84,85,90,80],[59,65,77,88,88,82,81,86,78],[57,63,76,87,88,79,76,81,75],
+[53,60,73,85,84,76,74,79,73],[50,56,70,83,80,71,69,74,68],[46,51,67,77,74,64,62,67,62],[40,46,61,70,65,56,54,59,53],[33,40,54,63,58,49,46,51,46],[25,32,44,53,49,42,38,42,39],[22,28,40,46,43,37,35,37,35],[21,25,37,40,38,31,28,32,32],
+[18,22,32,36,32,25,21,25,29],[19,23,30,30,26,20,18,23,27],[18,23,27,25,20,13,12,20,26],[25,28,27,22,17,11,10,21,25],[38,38,31,19,12,8,7,21,26],[57,53,37,17,9,6,7,23,27],[71,64,40,14,7,6,7,24,28],[78,70,43,14,6,5,7,26,27],
+[83,73,44,13,6,6,9,28,25],[87,78,47,14,7,11,19,28,23],[90,81,51,18,11,19,29,34,23],[91,88,65,35,28,39,49,54,29],[91,93,79,61,53,60,67,69,33],[92,95,90,82,77,78,80,78,37],[91,96,95,90,87,88,89,83,38],[91,96,96,91,89,90,90,84,38],
+[90,95,96,92,89,90,90,83,37],[90,96,97,94,90,91,90,83,37],[90,96,97,94,90,90,89,82,36],[90,96,98,94,89,90,88,80,34],[90,97,99,94,90,89,86,80,34],[91,98,99,94,89,86,82,75,31],[93,99,99,94,89,82,79,73,31],[92,98,99,94,87,77,74,69,29],
+[92,98,99,94,87,76,70,65,27],[93,99,99,93,86,74,68,62,25],[91,96,99,93,84,71,65,59,23],[87,93,96,92,82,69,61,55,21],[79,87,95,92,81,64,55,49,19],[68,80,90,91,78,59,49,42,16],[58,73,87,90,75,52,39,32,12],[46,65,84,89,70,44,28,20,8],
+[39,59,81,86,64,37,23,16,8],[32,51,75,79,54,28,17,10,6],[28,45,64,62,39,20,13,7,7],[23,36,52,45,25,13,8,5,7],[22,33,39,29,14,9,6,5,9],[24,33,33,22,11,8,7,7,13],[28,33,29,14,6,6,7,8,15],[36,39,31,14,6,7,8,10,16],
+[42,44,31,13,6,7,9,13,16],[49,50,34,14,6,9,12,17,18],[51,51,35,15,6,8,13,21,20],[52,52,37,16,8,9,14,25,20],[51,52,37,17,8,9,14,26,21],[38,40,32,17,9,9,15,27,22],[24,29,27,17,8,8,15,27,22],[15,22,24,17,8,8,14,27,22],
+[10,17,21,17,8,8,12,22,17],[7,11,16,14,7,5,6,15,10],[2,4,5,5,5,4,5,13,8],[0,2,3,5,5,4,5,13,8],[1,1,3,4,5,4,5,13,8],[0,0,0,1,3,4,5,13,8],[0,0,0,0,0,0,4,13,8],[0,0,0,0,0,0,2,13,8],
+[0,0,0,0,0,0,2,13,8],[0,0,0,0,0,0,2,13,8],[0,0,0,0,0,0,2,12,7],[0,0,0,0,0,0,2,12,7],[0,0,0,0,0,0,2,12,7],[0,0,0,0,0,0,2,13,8],[0,0,0,0,0,0,1,11,6],[0,0,0,0,0,0,1,11,6],
+];
+
+function mulberry32(a) {
+  return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+
+// ---------- Colores (suma sobre el fondo, a intensidad 1), medidos en el original ----------
+const rgb = (r, g, b) => [r / 255, g / 255, b / 255];
+const BG = [10.4, 12.4, 42.2];                            // fondo medido: rgb(10.4,12.4,42.2) en promedio (moda rgb(11,12,42))
+const COL = {
+  green: rgb(7, 58, 22),       // husos y punteados verdes (pico medido ≈ rgb(22,71,70))
+  cyan: rgb(7, 46, 64),        // barras y punteados cian (pico ≈ rgb(67,81,131))
+  blue: rgb(6, 34, 62),        // trazos diagonales azules (pico ≈ rgb(38,77,103))
+  white: rgb(26, 58, 58),      // puntos sueltos casi blancos (pico ≈ rgb(70,82,106))
+  teal: rgb(4, 46, 30),        // hexágonos (pico ≈ rgb(22,61,87))
+};
+// Bruma que rodea el recuadro central (verde azulado), medida entre el recuadro y los cuadrados oscuros
+const HAZE = rgb(0, 12, 8);
+
+// ---------- Primitivas de dibujo (en px de referencia; el contexto ya trae la escala y la simetría) ----------
+const P = {
+  dot(c, x, y, r, b) { c.fillStyle = c._ch(b); c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.fill(); },
+  dotLine(c, x0, y0, x1, y1, pitch, r, b) {
+    const L = Math.hypot(x1 - x0, y1 - y0), n = Math.max(1, Math.round(L / pitch));
+    for (let i = 0; i <= n; i++) P.dot(c, x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n, r, b);
+  },
+  dotPoly(c, pts, pitch, r, b) { for (let i = 0; i < pts.length - 1; i++) P.dotLine(c, ...pts[i], ...pts[i + 1], pitch, r, b); },
+  line(c, x0, y0, x1, y1, w, b) { c.strokeStyle = c._ch(b); c.lineWidth = w; c.lineCap = 'round'; c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke(); },
+  hex(c, x, y, r, b) {
+    c.fillStyle = c._ch(b); c.beginPath();
+    for (let k = 0; k < 6; k++) { const a = Math.PI / 6 + k * Math.PI / 3; c.lineTo(x + r * Math.cos(a), y + r * Math.sin(a)); }
+    c.closePath(); c.fill();
+  },
+  // "huso": línea vertical gruesa y brillante en los bordes superior/inferior, fina en el centro (y = 239)
+  spindle(c, x, wMid, wEnd, bMid, bEnd, y0 = 0, y1 = H) {
+    const N = 48, wy = (y) => wMid + (wEnd - wMid) * Math.pow(Math.abs(y - H / 2) / (H / 2), 3);
+    const g = c.createLinearGradient(0, y0, 0, y1);
+    for (let k = 0; k <= 10; k++) { const y = y0 + (y1 - y0) * k / 10, d = Math.abs(y - H / 2) / (H / 2); g.addColorStop(k / 10, c._ch(bMid + (bEnd - bMid) * d * d * d)); }
+    c.fillStyle = g; c.beginPath();
+    for (let k = 0; k <= N; k++) { const y = y0 + (y1 - y0) * k / N; c.lineTo(x - wy(y) / 2, y); }
+    for (let k = N; k >= 0; k--) { const y = y0 + (y1 - y0) * k / N; c.lineTo(x + wy(y) / 2, y); }
+    c.closePath(); c.fill();
+  },
+};
+
+// Simetrías: 'q' = espejo horizontal y vertical (centro del HUD), 'r' = rotación de 180° (costados), 'x' = solo espejo horizontal
+const SYM = { q: [[1, 1], [-1, 1], [1, -1], [-1, -1]], r: [[1, 1], [-1, -1]], x: [[1, 1], [-1, 1]], n: [[1, 1]] };
+function sym(c, mode, fn) {
+  for (const [sx, sy] of SYM[mode]) {
+    c.setTransform(c._s * sx, 0, 0, c._s * sy, sx < 0 ? W * c._s : 0, sy < 0 ? H * c._s : 0);
+    fn(c);
+  }
+  c.setTransform(c._s, 0, 0, c._s, 0, 0);
+}
+
+// ---------- Grupos (cada uno = un canal con su color, su curva y su resplandor) ----------
+// env: clave de la curva medida (o función del tiempo) · kn/kw: resplandor cercano (~3 px) y amplio (~14 px)
+const TRACKS = [
+  { id: 'sp458', col: 'green', env: 'sp458', kn: 0.5, kw: 0.5, draw(c) {        // husos verdes junto al recuadro central (x 458 / 844)
+    sym(c, 'x', () => { P.spindle(c, 458, 1.6, 9, 0.55, 1.5); P.dotLine(c, 458, 6, 458, 472, 3.6, 0.95, 0.6); });
+  } },
+  { id: 'sp242', col: 'green', env: 'sp242', gain: 2.3, kn: 0.8, kw: 0.9, draw(c) {         // husos verdes exteriores (x 242 / 1060)
+    sym(c, 'r', () => { P.spindle(c, 242, 1.4, 8.5, 0.45, 1.5); P.dotLine(c, 242, 6, 242, 472, 3.8, 0.85, 0.3); });
+  } },
+  { id: 'sp355', col: 'green', env: 'sp355', gain: 1.25, kn: 0.6, kw: 0.6, draw(c) {         // husos verdes intermedios (x 355 / 947)
+    sym(c, 'r', () => { P.spindle(c, 355, 1.2, 7, 0.3, 1.3); P.dotLine(c, 355, 100, 355, 378, 4, 0.9, 0.45); });
+  } },
+  { id: 'vd165', col: 'cyan', env: 'vd165', gain: 0.8, kn: 0.5, kw: 0.4, draw(c) {         // punteados cian de los costados (x 165 y 152)
+    sym(c, 'r', () => {
+      P.dotLine(c, 165, 18, 165, 466, 5.2, 1.7, 1.0);
+      P.dotLine(c, 152, 60, 152, 440, 5.2, 1.2, 0.45);
+      P.spindle(c, 165, 0.4, 5, 0.0, 0.3, 0, H);
+    });
+  } },
+  { id: 'bar', col: 'green', env: 'bar', gain: 0.8, kn: 0.7, kw: 0.6, draw(c) {             // barra central de puntos con puntas en chevrón (x 628–674, y 104–374)
+    sym(c, 'q', () => {
+      for (let y = 237; y >= 104; y -= 3.8) for (let x = 649; x >= 628; x -= 3.8) {
+        const lim = y < 124 ? 23 - (124 - y) * 1.15 : 23;                      // chevrón: más angosta hacia la punta
+        if (651 - x <= lim) P.dot(c, x, y, 1.15, 0.85);
+      }
+      c.fillStyle = c._ch(0.22); c.fillRect(628, 124, 23, 115);                 // relleno tenue entre puntos
+    });
+  } },
+  { id: 'cap', col: 'green', env: 'capsule', kn: 0.5, kw: 0.45, draw(c) {        // cápsula punteada que rodea la barra (visible al inicio y al final)
+    sym(c, 'q', () => {
+      P.dotPoly(c, [[635.5, 239], [635.5, 124], [651, 105]], 3.4, 1.0, 0.85);
+      P.dotPoly(c, [[627, 239], [627, 118], [651, 98]], 3.6, 0.7, 0.25);
+    });
+  } },
+  { id: 'cyanbar', col: 'cyan', env: 'cyanbar', gain: 0.8, kn: 1.0, kw: 1.0, draw(c) {      // barras cian brillantes arriba y abajo del recuadro (y 33 / 445)
+    sym(c, 'q', () => {
+      c.fillStyle = c._ch(0.75); c.fillRect(426, 26, 90, 15);                 // bloque superior (y 26–41)
+      P.line(c, 428, 33, 512, 33, 4, 0.9);
+      c.fillStyle = c._ch(0.35); c.fillRect(426, 52, 84, 11);                 // bloque inferior, más tenue
+      P.dot(c, 429, 32, 5, 0.7); P.dot(c, 440, 58, 4, 0.4);
+    });
+  } },
+  { id: 'diag', col: 'blue', env: 'diag', gain: 0.55, kn: 0.8, kw: 0.7, draw(c) {           // trazos diagonales azules que salen de las barras cian
+    sym(c, 'q', () => {
+      P.dotPoly(c, [[512, 28], [530, 50], [548, 77]], 5.5, 2.4, 0.6);
+      P.dot(c, 548, 77, 3, 0.9); P.line(c, 548, 79, 586, 81, 1.6, 0.3);
+      P.dot(c, 535, 18, 4, 0.5);
+    });
+  } },
+  { id: 'hdot', col: 'cyan', env: 'hdot', gain: 1.25, kn: 1.1, kw: 0.7, draw(c) {           // punteados horizontales cian del recuadro (y 120 / 358)
+    sym(c, 'q', () => {
+      P.dotLine(c, 515, 120.5, 600, 120.5, 3.6, 1.1, 0.9);                       // tramo central: se ve aun con poco brillo
+    });
+  } },
+  { id: 'hdot2', col: 'cyan', env: 'hdot2', gain: 1.25, kn: 1.1, kw: 0.7, draw(c) {         // resto de la línea: solo aparece cuando el grupo está a pleno
+    sym(c, 'q', () => {
+      P.dotLine(c, 436, 120.5, 511, 120.5, 3.6, 1.05, 0.75); P.dotLine(c, 604, 120.5, 651, 120.5, 3.6, 1.05, 0.75);
+      for (const [a, b] of [[446, 470], [492, 510], [545, 575], [604, 632]]) P.dotLine(c, a, 120.5, b, 120.5, 3.6, 1.2, 0.45);
+    });
+  } },
+  { id: 'vd438', col: 'green', env: 'vd438', gain: 1.2, kn: 0.6, kw: 0.5, draw(c) {        // punteados verticales verdes del recuadro (x 439) y circuitos
+    sym(c, 'q', () => {
+      P.dotLine(c, 439, 103, 439, 239, 3.6, 1.0, 0.9);
+      P.dotLine(c, 426, 150, 426, 190, 3.6, 0.9, 0.55);
+      P.dotLine(c, 420, 196, 420, 206, 3.6, 1.0, 0.6); P.dotLine(c, 432, 196, 432, 206, 3.6, 1.0, 0.6);
+      P.dotPoly(c, [[416, 239], [424, 231], [432, 239]], 3.4, 1.0, 0.7);
+      P.dotPoly(c, [[421, 226], [427, 220], [433, 226]], 3.4, 1.0, 0.5);
+      P.dot(c, 412, 98, 2.1, 0.9);
+    });
+  } },
+  { id: 'vd360', col: 'green', env: 'vd360', gain: 1.4, kn: 0.6, kw: 0.5, draw(c) {        // punteados tenues de la zona media (x 274, 355, 371)
+    sym(c, 'r', () => {
+      P.dotLine(c, 371, 140, 371, 345, 4, 1.0, 0.65);
+      P.dotLine(c, 274, 50, 274, 440, 5, 1.1, 0.4);
+      P.dotLine(c, 290, 30, 290, 450, 5, 0.9, 0.22);
+      P.dotLine(c, 224, 90, 224, 400, 5, 0.9, 0.3);
+      P.dot(c, 371, 143, 1.8, 1.0); P.dot(c, 371, 348, 1.8, 1.0);
+      P.dotLine(c, 386, 110, 386, 230, 4, 0.9, 0.4); P.dotLine(c, 386, 250, 386, 370, 4, 0.9, 0.4);
+      P.dotLine(c, 398, 150, 398, 330, 4, 0.8, 0.3); P.dotLine(c, 342, 120, 342, 360, 4.5, 0.9, 0.3);
+    });
+  } },
+  { id: 'dots', col: 'white', env: 'dots', kn: 0.5, kw: 0.15, draw(c) {         // puntos sueltos casi blancos
+    sym(c, 'q', () => { P.dot(c, 480, 85, 1.9, 0.9); P.dot(c, 567, 108, 1.7, 0.8); P.dot(c, 593, 237, 1.2, 0.7); P.dot(c, 593, 230, 1.2, 0.5); });
+    sym(c, 'r', () => {
+      for (const y of [120, 206, 285, 371]) P.dot(c, 318, y, 1.6, 0.85);
+      P.dot(c, 20, 35, 3.8, 0.8); P.dot(c, 20, 198, 2, 0.7); P.dot(c, 20, 438, 3.8, 0.7); P.dot(c, 55, 318, 2.2, 0.8);
+      P.dot(c, 210, 97, 2.6, 0.7); P.dot(c, 225, 268, 2.2, 0.6); P.dot(c, 232, 330, 2, 0.6); P.dot(c, 209, 395, 2, 0.5);
+      P.dot(c, 253, 318, 2.2, 0.6); P.dot(c, 98, 198, 2.2, 0.5);
+      const rnd = mulberry32(SEED * 7 + 1);                                  // polvo de puntos chicos en los costados
+      for (let i = 0; i < 140; i++) P.dot(c, 5 + rnd() * 400, 5 + rnd() * 468, 0.8 + rnd() * 0.9, 0.25 + rnd() * 0.45);
+    });
+  } },
+  { id: 'hex', col: 'teal', env: 'hex', gain: 1.5, kn: 1.2, kw: 0.6, draw(c) {            // hexágonos (bokeh) en los bordes superior e inferior
+    sym(c, 'q', () => {
+      for (const [x, y, r, b] of [[130, 18, 7, 0.9], [165, 22, 6, 0.8], [198, 17, 7, 0.9], [173, 33, 5, 0.6], [195, 55, 6, 0.8], [205, 64, 5, 0.6], [300, 55, 5, 0.5], [575, 22, 6, 1.0]]) P.hex(c, x, y, r, b);
+    });
+    sym(c, 'r', () => { P.hex(c, 40, 35, 5, 0.6); P.hex(c, 300, 435, 6, 0.6); P.hex(c, 112, 470, 6, 0.6); });
+    const rnd = mulberry32(SEED * 31 + 9);                                   // hexágonos chicos junto a los bordes superior e inferior
+    sym(c, 'q', () => { for (let i = 0; i < 30; i++) { const y = rnd() < 0.85 ? 4 + rnd() * 62 : 66 + rnd() * 120; P.hex(c, 4 + rnd() * 600, y, 2.5 + rnd() * 3.5, 0.25 + rnd() * 0.45); } });
+  } },
+  { id: 'trace', col: 'cyan', env: 'trace', gain: 2.0, kn: 0.7, kw: 0.45, draw(c) {         // circuito diagonal punteado a la izquierda (y a la derecha, rotado)
+    sym(c, 'r', () => {
+      P.dotPoly(c, [[2, 186], [22, 197], [50, 212], [72, 229], [95, 249], [95, 276]], 6, 1.8, 0.9);
+      P.dotPoly(c, [[2, 172], [28, 190], [58, 214], [80, 238]], 6.5, 1.3, 0.5);
+    });
+  } },
+  { id: 'panel', col: 'cyan', env: 'panel', gain: 1.5, kn: 0.9, kw: 0.8, draw(c) {         // panel de puntos arriba a la izquierda (y abajo a la derecha)
+    sym(c, 'r', () => {
+      for (let y = 4; y < 150; y += 5) for (let x = 3; x <= 50; x += 5) P.dot(c, x, y, 1.2, 0.45);
+      P.dotLine(c, 3, 155, 55, 155, 6.2, 2.0, 1.0);
+      P.dotLine(c, 55, 2, 55, 160, 5, 1.3, 0.7);
+    });
+  } },
+  { id: 'soft', col: 'teal', env: 'hex', gain: 0.42, ks: 0.3, kn: 1.6, kw: 0.6, draw(c) {    // columnas de puntos fuera de foco en los costados (solo desenfocadas)
+    sym(c, 'r', () => {
+      for (const [x, y0, y1, r, b] of [[152, 20, 460, 2.2, 0.8], [165, 20, 470, 2.4, 0.9], [205, 60, 300, 1.8, 0.6], [274, 40, 450, 2.0, 0.7],
+        [300, 20, 460, 1.6, 0.5], [340, 30, 450, 1.8, 0.5], [110, 300, 470, 1.8, 0.5], [128, 20, 260, 1.6, 0.5], [20, 210, 470, 1.6, 0.4]]) P.dotLine(c, x, y0, x, y1, 5, r, b);
+      const rnd = mulberry32(SEED * 13 + 5);                                 // hexágonos grandes y tenues (bokeh de fondo)
+      for (let i = 0; i < 26; i++) P.hex(c, 10 + rnd() * 390, 10 + rnd() * 458, 9 + rnd() * 10, 0.12 + rnd() * 0.16);
+    });
+  } },
+  { id: 'base', col: 'teal', env: 'base', kn: 0.4, kw: 0.3, draw(c) {           // trazos tenues siempre presentes (también en t = 0)
+    sym(c, 'q', () => {
+      P.dotPoly(c, [[636, 239], [636, 124], [651, 106]], 3.4, 0.8, 0.25);
+      P.hex(c, 576, 23, 5, 0.9); P.dot(c, 410, 98, 1.6, 0.7); P.dot(c, 593, 237, 1.1, 0.6);
+      P.line(c, 430, 22, 520, 22, 3, 0.18); P.line(c, 520, 22, 545, 45, 3, 0.18);
+      P.dotLine(c, 290, 10, 290, 239, 4, 0.8, 0.2);
+    });
+    sym(c, 'r', () => { P.dotPoly(c, [[2, 186], [50, 212], [95, 249], [95, 276]], 6, 1.4, 0.35); P.dotLine(c, 75, 250, 75, 470, 5, 0.8, 0.2); });
+  } },
+];
+const NTR = TRACKS.length, NTX = Math.ceil(NTR / 3);
+
+// ---------- Texturas: 3 grupos por canvas (canales R, G, B), nítida + resplandor ----------
+const CH = ['rgba(255,0,0,', 'rgba(0,255,0,', 'rgba(0,0,255,'];
+function makeCtx(w, h, s) {
+  const cv = document.createElement('canvas'); cv.width = Math.ceil(w * s); cv.height = Math.ceil(h * s);
+  const c = cv.getContext('2d'); c.fillStyle = '#000'; c.fillRect(0, 0, cv.width, cv.height);
+  c.globalCompositeOperation = 'lighter'; c._s = s; c.setTransform(s, 0, 0, s, 0, 0);
+  return c;
+}
+// desenfoque de caja (3 pasadas ≈ gaussiano) sobre un canal en Float32
+function boxBlur(src, w, h, r) {
+  let a = src, b = new Float32Array(a.length);
+  for (let pass = 0; pass < 3; pass++) {
+    for (let y = 0; y < h; y++) { let acc = 0; const o = y * w;
+      for (let x = -r; x <= r; x++) acc += a[o + Math.min(w - 1, Math.max(0, x))];
+      for (let x = 0; x < w; x++) { b[o + x] = acc / (2 * r + 1); acc += a[o + Math.min(w - 1, x + r + 1)] - a[o + Math.max(0, x - r)]; } }
+    [a, b] = [b, a];
+    for (let x = 0; x < w; x++) { let acc = 0;
+      for (let y = -r; y <= r; y++) acc += a[Math.min(h - 1, Math.max(0, y)) * w + x];
+      for (let y = 0; y < h; y++) { b[y * w + x] = acc / (2 * r + 1); acc += a[Math.min(h - 1, y + r + 1) * w + x] - a[Math.max(0, y - r) * w + x]; } }
+    [a, b] = [b, a];
+  }
+  return a;
+}
+const GS = 1 / 3, GGAIN = 3;                              // resplandor a 1/3 de resolución, guardado con ganancia 3
+let texS = [], texG = [], builtS = 0;
+function buildTextures(S) {
+  texS.forEach((t) => t.dispose()); texG.forEach((t) => t.dispose()); texS = []; texG = [];
+  for (let k = 0; k < NTX; k++) {
+    const cs = makeCtx(W, H, S), cg = makeCtx(W, H, GS);
+    const gw = cg.canvas.width, gh = cg.canvas.height;
+    for (let j = 0; j < 3; j++) {
+      const tr = TRACKS[k * 3 + j]; if (!tr) break;
+      const ks = tr.ks ?? 1;
+      cs._ch = (b) => CH[j] + Math.max(0, Math.min(1, b * ks / 2)).toFixed(4) + ')';
+      cg._ch = (b) => CH[j] + Math.max(0, Math.min(1, b / 2)).toFixed(4) + ')';   // intensidad 0–2 -> 0–255
+      tr.draw(cs); tr.draw(cg);
+    }
+    // resplandor: cada canal desenfocado a dos radios
+    const img = cg.getImageData(0, 0, gw, gh), d = img.data, N = gw * gh;
+    for (let j = 0; j < 3; j++) {
+      const tr = TRACKS[k * 3 + j];
+      const ch = new Float32Array(N); if (tr) for (let i = 0; i < N; i++) ch[i] = d[i * 4 + j] / 255 * 2;
+      const near = boxBlur(ch, gw, gh, 1), wide = boxBlur(ch, gw, gh, 5);
+      for (let i = 0; i < N; i++) d[i * 4 + j] = tr ? Math.min(255, Math.round((near[i] * tr.kn + wide[i] * tr.kw) * GGAIN / 2 * 255)) : 0;
+    }
+    for (let i = 0; i < N; i++) d[i * 4 + 3] = 255;
+    cg.putImageData(img, 0, 0);
+    for (const [cv, arr] of [[cs.canvas, texS], [cg.canvas, texG]]) {
+      const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.NoColorSpace; t.generateMipmaps = false;
+      t.minFilter = THREE.LinearFilter; t.magFilter = THREE.LinearFilter; t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+      arr.push(t);
+    }
+  }
+  builtS = S;
+  for (let k = 0; k < NTX; k++) { U['uS' + k].value = texS[k]; U['uG' + k].value = texG[k]; }
+}
+
+// ---------- Renderer ----------
+const canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, preserveDrawingBuffer: !Q.has('play') });
+renderer.setPixelRatio(Q.has('play') ? Math.min(2, devicePixelRatio) : 1);
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+const scene = new THREE.Scene();
+const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+const U = {
+  uRes: { value: new THREE.Vector2(1, 1) }, uK: { value: 1 }, uT: { value: 0 }, uDim: { value: DIM }, uGlow: { value: GLOW }, uBokeh: { value: BOKEH },
+  uEnv: { value: new Float32Array(NTR) }, uColS: { value: TRACKS.map((t) => new THREE.Vector3(...COL[t.col])) },
+  uBand: { value: new Float32Array(10) }, uHaze: { value: 0 }, uPipe: { value: 0 }, uPipeB: { value: 0 }, uBandE: { value: 0 }, uPanel: { value: 0 }, uSide: { value: 0 },
+};
+for (let k = 0; k < NTX; k++) { U['uS' + k] = { value: null }; U['uG' + k] = { value: null }; }
+const BAR_IDX = TRACKS.findIndex((t) => t.id === 'bar');
+const chan = (i) => `${'rgb'[i % 3]}`;
+const mat = new THREE.ShaderMaterial({
+  uniforms: U, depthTest: false, depthWrite: false,
+  vertexShader: `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: `
+    uniform vec2 uRes; uniform float uK, uT, uDim, uGlow, uBokeh;
+    uniform float uEnv[${NTR}]; uniform vec3 uColS[${NTR}]; uniform float uBand[10];
+    uniform float uPipe, uPipeB, uBandE, uPanel, uSide, uHaze;
+    ${Array.from({ length: NTX }, (_, k) => `uniform sampler2D uS${k}, uG${k};`).join('\n    ')}
+    const vec2 REFS = vec2(${W}.0, ${H}.0);
+    const vec3 HAZE = vec3(${HAZE.map((v) => v.toFixed(5)).join(", ")});
+    const vec3 BG = vec3(${BG.map((v) => (v / 255).toFixed(5)).join(', ')});
+
+    float sdSeg(vec2 p, vec2 a, vec2 b) { vec2 pa = p - a, ba = b - a; float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0); return length(pa - ba * h); }
+    // tubo desenfocado en forma de L (y su copia rotada 180°)
+    float pipe(vec2 p, vec2 a, vec2 b, vec2 c, float r, float soft) {
+      float d = min(sdSeg(p, a, b), sdSeg(p, b, c));
+      return smoothstep(r + soft, r - soft, d);
+    }
+    float softRect(vec2 p, vec2 lo, vec2 hi, float soft) {
+      vec2 q = max(lo - p, p - hi); float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
+      return smoothstep(soft, -soft, d);
+    }
+
+    void main() {
+      vec2 px = gl_FragCoord.xy;
+      vec2 p = vec2((px.x - uRes.x * 0.5) / uK + REFS.x * 0.5, (uRes.y - px.y) / uK);   // px de referencia (y hacia abajo)
+      vec2 uv = vec2(p.x / REFS.x, 1.0 - p.y / REFS.y);
+      float inside = step(0.0, p.x) * step(p.x, REFS.x);
+      vec3 col = vec3(0.0), glo = vec3(0.0);
+      // brillo de la barra central según la franja vertical (desde el centro hacia las puntas)
+      float fb = clamp(abs(p.y - 239.0) / 15.0 - 0.5, 0.0, 8.999);
+      int ib = int(floor(fb)); float barMod = 0.0;
+      for (int i = 0; i < 9; i++) if (i == ib) barMod = mix(uBand[i], uBand[i + 1], fract(fb));
+      if (abs(p.y - 239.0) < 7.5) barMod = uBand[0];
+      ${Array.from({ length: NTX }, (_, k) => `{ vec4 s = texture2D(uS${k}, uv), g = texture2D(uG${k}, uv) * ${(2 / GGAIN).toFixed(5)};
+      ${[0, 1, 2].filter((j) => k * 3 + j < NTR).map((j) => {
+        const i = k * 3 + j, e = i === BAR_IDX ? 'barMod' : `uEnv[${i}]`;
+        return `{ float I = s.${chan(j)} * 2.5 * ${e}; col += uColS[${i}] * I + (uColS[${i}] * 0.6 + vec3(0.03)) * max(I - 1.0, 0.0); glo += uColS[${i}] * g.${chan(j)} * uGlow * ${e}; }`;
+      }).join('\n      ')} }`).join('\n      ')}
+      // los dos cuadrados oscuros del recuadro central tapan el resplandor y la bruma (quedan del color del fondo)
+      vec2 qp = vec2(min(p.x, REFS.x - p.x), p.y);
+      float sq = softRect(qp, vec2(478.0, 150.0), vec2(604.0, 328.0), 14.0);
+      // bruma verde azulada alrededor del recuadro
+      float haze = softRect(qp, vec2(420.0, 90.0), vec2(651.0, 388.0), 34.0);
+      float box = softRect(qp, vec2(478.0, 150.0), vec2(700.0, 328.0), 14.0);   // los cuadrados y la franja de la barra
+      col += glo * (1.0 - 0.95 * sq) + HAZE * haze * uHaze * (1.0 - box);
+      col *= inside;
+      // bokeh: tubos en L, banda verde y panel cian desenfocados
+      vec2 pr = REFS - p;                                   // copia rotada 180°
+      float pa = max(pipe(p, vec2(78.0, 560.0), vec2(78.0, 305.0), vec2(176.0, 305.0), 21.0, 18.0),
+                     pipe(pr, vec2(78.0, 560.0), vec2(78.0, 305.0), vec2(176.0, 305.0), 21.0, 18.0));
+      float pb = max(pipe(p, vec2(140.0, 560.0), vec2(140.0, 290.0), vec2(192.0, 220.0), 24.0, 16.0),
+                     pipe(pr, vec2(140.0, 560.0), vec2(140.0, 290.0), vec2(192.0, 220.0), 24.0, 16.0));
+      float top = smoothstep(345.0, 300.0, p.y) + smoothstep(133.0, 178.0, p.y);         // el tramo horizontal es más claro
+      vec3 pipeCol = mix(vec3(0.03, 0.13, 0.10), vec3(0.10, 0.19, 0.15), clamp(top, 0.0, 1.0));
+      col += uBokeh * (pipeCol * pa * uPipe + vec3(0.03, 0.11, 0.08) * pb * uPipeB);
+      float band = max(softRect(p, vec2(250.0, -50.0), vec2(290.0, 530.0), 18.0), softRect(pr, vec2(250.0, -50.0), vec2(290.0, 530.0), 18.0));
+      col += uBokeh * vec3(0.02, 0.07, 0.035) * band * uBandE;
+      float panel = max(softRect(p, vec2(-40.0, -40.0), vec2(48.0, 150.0), 26.0), softRect(pr, vec2(-40.0, -40.0), vec2(48.0, 150.0), 26.0));
+      col += uBokeh * vec3(0.0, 0.09, 0.12) * panel * uPanel;
+      float side = max(softRect(p, vec2(155.0, -50.0), vec2(176.0, 530.0), 9.0), softRect(pr, vec2(155.0, -50.0), vec2(176.0, 530.0), 9.0));
+      col += uBokeh * vec3(0.01, 0.06, 0.09) * side * uSide;
+      col = 0.4 * (1.0 - exp(-col * uDim / 0.4));            // los máximos del original son bajos (luma ≤ 90): se comprimen las luces
+      col = BG + col;
+      col += (fract(sin(dot(px, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;   // tramado contra bandas
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+});
+const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat); quad.frustumCulled = false; scene.add(quad);
+
+// ---------- Tiempo ----------
+const FPSM = 15, NS = 120;                                 // muestras de las curvas
+function curve(arr, T) {                                   // interpolación lineal periódica (la muestra 120 es la 0)
+  const f = (T / DUR) * NS, i0 = Math.floor(f) % NS, i1 = (i0 + 1) % NS, u = f - Math.floor(f);
+  return (arr[i0] + (arr[i1] - arr[i0]) * u) / 100;
+}
+const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+// la cápsula punteada se ve al inicio (0–1.9 s) y al final (6.1–8 s); entre medio la tapa la barra llena
+const capWin = (T) => { const s = T * 8 / DUR; return 1 - smooth(1.7, 2.0, s) + smooth(6.0, 6.3, s); };
+function envOf(id, T) {
+  switch (id) {
+    case 'capsule': return curve(ENV.cap, T) * capWin(T);
+    case 'dots': return Math.max(0.35, curve(ENV.sp458, T));
+    case 'base': return 1;
+    case 'hdot2': { const e = curve(ENV.hdot, T); return e * smooth(0.3, 0.55, e); }
+    case 'bar': return 0;
+    default: return curve(ENV[id], T);
+  }
+}
+function seek(sec) {
+  const T = (((sec % DUR) + DUR) % DUR);
+  U.uT.value = T;
+  TRACKS.forEach((tr, i) => { U.uEnv.value[i] = envOf(tr.env, T) * (tr.gain ?? 1); });
+  const f = (T / DUR) * NS, i0 = Math.floor(f) % NS, i1 = (i0 + 1) % NS, u = f - Math.floor(f);
+  for (let b = 0; b < 9; b++) U.uBand.value[b] = (BAR[i0][b] + (BAR[i1][b] - BAR[i0][b]) * u) / 100 * TRACKS[BAR_IDX].gain;
+  U.uHaze.value = curve(ENV.hdot, T);
+  U.uBand.value[9] = 0;
+  const s = T * 8 / DUR, pipeE0 = curve(ENV.pipe, T), pipeE = pipeE0 * smooth(0.1, 0.3, pipeE0);   // bajo ~15 % la zona solo tiene otros elementos
+  U.uPipe.value = pipeE * smooth(1.45, 1.6, s);           // el tubo en L aparece a 1.5 s (antes hay otro más tenue, más a la derecha)
+  U.uPipeB.value = pipeE0 * (1 - smooth(1.45, 1.6, s)) * 1.6;
+  U.uBandE.value = curve(ENV.band, T);
+  U.uPanel.value = curve(ENV.panel, T);
+  U.uSide.value = curve(ENV.vd165, T);
+  renderer.render(scene, camera);
+}
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false);
+  const buf = renderer.getDrawingBufferSize(new THREE.Vector2());
+  U.uRes.value.copy(buf); U.uK.value = buf.y / REF.h;
+  const S = Math.min(2, Math.max(1, Math.round(U.uK.value * 4) / 4));   // resolución de las texturas (px por px de referencia)
+  if (S !== builtS) buildTextures(S);
+}
+
+resize();
+let lastT = qn('t', 0);
+addEventListener('resize', () => { resize(); seek(lastT); });
+window.DUR = DUR;
+window.seek = (s) => { lastT = s; seek(s); };
+window.stats = { tracks: NTR, textures: NTX * 2, texScale: builtS };
+window.seek(lastT);
+if (Q.has('play')) {
+  const t0 = performance.now() - lastT * 1000;
+  const loop = (now) => { window.seek(((now - t0) / 1000) % DUR); requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>

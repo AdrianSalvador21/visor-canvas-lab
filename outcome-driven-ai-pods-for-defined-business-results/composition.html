@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hexagonal Circuit Kaleidoscope</title>
+<!--
+  Réplica del banner "Outcome-Driven AI Pods For Defined Business Results"
+  (ref/: cuadros del video original de 8 s, 1302×478, 30 fps).
+  Es un caleidoscopio con simetría D3 alrededor del centro (650.5, 238.5): espejos en 0°, 60° y 120°
+  (medido: error de reflexión 4 contra 27 de referencia; la reflexión en 90° y la rotación de 60° NO valen).
+  Todo el contenido vive en una cuña de 60° y se dibuja en coordenadas "hex": ρ (radio de hexágono de
+  lados planos arriba y abajo) y s ∈ [0,1] (posición a lo largo del lado, del vértice a la esquina).
+  En esa cuña hay anillos hexagonales concéntricos de puntos LED (azules por dentro, naranjas por fuera),
+  pistas de circuito con quiebres y "píldoras", pads, manchas desenfocadas y polvo de chispas.
+  Nada se desplaza: todo está fijo en su radio (medido con kimógrafos) y se enciende, se apaga y se
+  desenfoca con el tiempo. El ritmo de cada familia de anillos sale de una tabla medida en el original
+  (brillo medio de la banda de ρ cada 0.2 s, 17 bandas × 40 muestras, ver README); encima, cada pista
+  parpadea por tramos con un ruido periódico (20 celdas por loop). Los anillos azules interiores tienen
+  además dos estados leídos cuadro a cuadro: banda gruesa (TH, 2.0-4.4 s) y manchas desenfocadas (BB).
+  El brillo de cada banda está calibrado contra el original (GAIN, ver analisis/).
+  Loop determinista (window.seek): las tablas y el ruido son periódicos en DUR = 8 s.
+  Parámetros: ?play · ?t=2 · ?dim=1 (brillo de todo el contenido) · ?halo=1 (resplandor/desenfoque)
+              · ?noise=1 (parpadeo por tramos) · ?spark=1 (polvo de chispas) · ?seed=7 (otra variación
+              del parpadeo y de las chispas) · ?x3 (vista aclarada como ref/*-x3.png)
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: rgb(8, 10, 35); overflow: hidden; }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+</style>
+<script type="importmap">{ "imports": { "three": "./node_modules/three/build/three.module.js" } }</script>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<script type="module">
+import * as THREE from 'three';
+THREE.ColorManagement.enabled = false;                    // los colores medidos se usan tal cual
+
+const Q = new URLSearchParams(location.search);
+const qn = (k, d) => (Q.has(k) ? Number(Q.get(k)) : d);
+const DUR = 8;
+const REF = { w: 1302, h: 478 };
+const DIM = qn('dim', 1), HALO = qn('halo', 1), NOISE = qn('noise', 1), SPARK = qn('spark', 1), SEED = qn('seed', 7);
+const S3 = Math.sqrt(3);
+
+// ---------- Ritmo medido (brillo medio de cada banda de ρ en el original, cada 0.2 s, normalizado a 99) ----------
+// La muestra k promedia los cuadros 6k..6k+5 (centro en t = 0.2k + 0.083 s).
+const ENV = {
+  c0:   [53,74,71,51,46,48,53,53,41,36,59,97,98,99,97,93,89,79,56,43,28,17,12,7,9,14,23,44,80,97,99,95,91,87,85,87,87,74,23,0],
+  o56:  [24,48,46,21,11,9,19,29,34,40,54,85,80,80,76,59,55,51,45,43,28,14,13,13,17,26,44,69,88,99,97,82,66,45,43,50,52,43,13,0],
+  b88:  [2,4,4,5,4,2,3,5,12,25,33,60,84,99,97,95,93,87,79,68,70,60,61,71,68,54,41,44,56,51,26,9,4,8,21,31,18,13,6,1],
+  b108: [2,2,3,3,2,1,8,16,35,55,70,91,95,97,94,96,99,96,93,90,94,83,74,73,72,64,51,53,66,67,58,36,24,31,50,60,58,48,19,2],
+  b196: [2,4,5,5,6,2,10,28,50,64,68,79,81,83,86,93,99,97,95,90,83,75,69,75,72,62,51,53,63,69,65,40,26,38,60,72,67,56,25,6],
+  b222: [2,14,20,17,8,4,4,7,21,37,37,56,77,92,97,99,99,93,76,61,57,51,54,73,74,63,47,45,52,48,26,11,6,15,34,41,14,7,3,1],
+  o246: [54,50,55,74,74,67,78,88,85,72,65,68,66,64,61,46,41,41,46,53,61,65,65,54,40,45,61,83,99,83,46,37,44,50,43,43,33,21,21,21],
+  b246: [1,7,15,19,20,19,11,6,7,13,18,41,70,87,94,99,88,66,47,33,26,25,39,79,83,70,48,35,37,35,29,19,10,16,25,33,16,1,1,1],
+  o300: [47,53,54,53,57,57,55,56,59,60,67,76,83,88,84,75,71,75,74,71,65,58,55,54,57,73,80,76,64,56,59,63,57,60,71,93,99,91,74,42],
+  b350: [2,3,2,3,24,56,72,81,84,81,79,93,97,98,96,99,97,95,95,95,96,87,60,43,37,42,60,67,63,41,15,5,3,3,8,24,25,23,18,13],
+  b396: [1,2,2,3,3,2,3,5,10,16,21,32,39,48,54,63,76,88,91,77,45,30,40,74,99,97,88,82,65,39,31,24,9,6,10,10,5,3,3,2],
+  b456: [6,7,7,22,33,36,34,38,55,55,41,36,36,41,49,47,28,24,30,42,63,59,38,44,58,83,96,76,63,72,91,99,78,47,45,38,50,28,7,8],
+  o510: [59,60,66,75,81,77,79,84,86,84,83,84,84,84,85,80,78,82,81,76,73,70,72,70,65,76,90,99,93,80,68,63,59,60,65,81,85,77,64,41],
+  b576: [4,4,6,35,54,55,45,41,60,61,47,40,36,43,49,41,23,24,32,46,57,48,41,55,66,81,98,84,72,79,92,99,79,61,63,50,55,22,4,4],
+  o640: [49,55,60,61,66,65,64,64,70,75,78,81,83,86,85,81,81,87,81,71,66,67,71,73,73,83,87,82,69,61,65,64,57,59,72,93,99,95,78,55],
+  b694: [2,3,6,32,40,38,30,30,48,61,47,43,45,55,55,44,34,43,54,61,60,45,56,86,99,96,96,92,92,97,98,91,74,66,78,55,41,12,1,3],
+  b752: [2,1,1,1,2,2,2,4,6,8,9,11,15,23,31,43,54,63,59,40,22,14,24,39,56,84,99,96,68,21,14,12,7,5,9,8,2,1,2,2],
+};
+// Estado de los anillos azules interiores, leído cuadro a cuadro (cada 0.2 s) en el original:
+//   TH = banda gruesa (3-4 filas encendidas y resplandor, 2.0-4.4 s); BB = manchas desenfocadas sobre el anillo (1.8, 4.6-5.0 y 6.8-7.2 s).
+const TH = [0,0,0,0,0,0,0,0,0,30,99,99,99,99,99,99,99,99,99,99,99,99,60,10,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+const BB = [0,0,0,0,0,0,0,0,50,99,30,0,0,0,0,0,0,0,0,0,0,0,40,99,99,60,20,0,0,0,0,0,0,40,99,99,70,30,0,0];
+const NS = 40, DT = DUR / NS, T0 = 0.083;
+// Ajuste de brillo por banda (calibrado contra el brillo medio de cada banda del original)
+// @@GAIN@@
+const GAIN = {c0:1.155, o56:0.915, b88:1.123, b108:0.973, b196:1.035, b222:1.078, o246:0.697, b246:1.29, o300:1.133, b350:1.048, b396:0.911, b456:1.115, o510:1.254, b576:1.01, o640:1.496, b694:1.104, b752:1.007};
+// @@FIN GAIN@@
+// Catmull-Rom periódico sobre la tabla (0..1)
+function env(name, t) {
+  const a = name === 'TH' ? TH : name === 'BB' ? BB : ENV[name];
+  const x = ((((t - T0) / DT) % NS) + NS) % NS, i = Math.floor(x), f = x - i;
+  const p0 = a[(i + NS - 1) % NS], p1 = a[i], p2 = a[(i + 1) % NS], p3 = a[(i + 2) % NS];
+  const v = 0.5 * (2 * p1 + (-p0 + p2) * f + (2 * p0 - 5 * p1 + 4 * p2 - p3) * f * f + (-p0 + 3 * p1 - 3 * p2 + p3) * f * f * f);
+  return Math.max(0, v / 99);
+}
+
+// ---------- Paleta (suma sobre el fondo medido rgb(8,10,35)) ----------
+const OR = [0.85, 0.45, 0.12];      // naranja de las pistas
+const YE = [0.92, 0.74, 0.32];      // amarillo de los pads y núcleos
+const DO = [0.80, 0.30, 0.04];      // naranja profundo de los resplandores
+const BL = [0.16, 0.42, 1.00];      // azul de los anillos
+const LB = [0.28, 0.58, 1.00];      // celeste de los núcleos azules
+const PK = [0.70, 0.45, 0.85];      // lila (cruce naranja + azul en ρ ≈ 246)
+
+// ---------- Elementos de la cuña (ρ, s) ----------
+// Tipos: 0 = segmento de puntos (filas paralelas, separación 4.5 px), 1 = círculo de puntos (pad), 2 = mancha gaussiana.
+// o: { c: color, e: tabla de ritmo, g: brillo de los puntos, h: ancho del resplandor (px), hg: brillo del resplandor,
+//      rows: filas, sp: paso entre puntos (px), sig: radio del punto, n: parpadeo (0..1), nl: largo de tramo (px), hp: potencia del ritmo del resplandor }
+const EL = [];
+const uv = (rho, s) => [rho * S3 / 2, (s - 0.5) * rho];
+function seg(r1, s1, r2, s2, o) {
+  let a = uv(r1, s1), b = uv(r2, s2);
+  if (r1 === r2) { const sp = o.sp || 4.5; const v0 = Math.floor(a[1] / sp) * sp; a = [a[0], v0]; }   // puntos alineados con la rejilla LED
+  EL.push({ t: 0, a, b, ...o });
+}
+const ring = (r, segs, o) => segs.forEach(([s1, s2]) => seg(r, s1, r, s2, o));
+const pad = (r, s, R, o) => EL.push({ t: 1, a: uv(r, s), R, ...o });
+const blob = (r, s, R, o) => EL.push({ t: 2, a: uv(r, s), R, ...o });
+// segmento dado en px de pantalla dentro de la cuña (dx a la derecha, dy hacia arriba desde el centro)
+const xy = (x, y) => [x * S3 / 2 + y / 2, -x / 2 + y * S3 / 2];
+const segXY = (x1, y1, x2, y2, o) => EL.push({ t: 0, a: xy(x1, y1), b: xy(x2, y2), ...o });
+
+// centro: resplandor naranja, círculo de puntos y "trébol" de pads
+blob(0, 0.5, 28, { c: DO, e: 'c0', g: 0.20 });
+blob(0, 0.5, 10, { c: YE, e: 'c0', g: 0.07 });
+pad(0, 0.5, 12, { c: YE, e: 'c0', g: 0.385, sp: 4.2, sig: 0.8 });
+pad(27, 1, 9, { c: OR, e: 'o56', g: 0.28, sp: 4, n: 0.6 });
+ring(55, [[0, 1]], { c: OR, e: 'o56', g: 0.42, h: 4, hg: 0.16, n: 0.5 });
+ring(42, [[0.1, 0.4], [0.6, 0.9]], { c: YE, e: 'c0', g: 0.245, n: 0.7 });
+ring(70, [[0, 1]], { c: BL, e: 'b88', g: 0.12, rows: 2, n: 0.7 });
+// banda azul interior (ρ 80-122): filas de puntos + desenfoque
+ring(88, [[0, 1]], { c: BL, e: 'b88', g: 0.38, rows: 3, h: 7, hg: 0.18, n: 0.55 });
+ring(110, [[0, 1]], { c: LB, e: 'b108', g: 0.5, h: 7, hg: 0.33, n: 0.5, hp: 1 });
+ring(108, [[0, 1]], { c: LB, e: 'b108', g: 0.2, rows: 4, h: 9, hg: 0.1, n: 0.5, hp: 1.2, f: 1 });
+blob(110, 1, 9, { c: LB, e: 'b108', g: 0.6, n: 0.4, f: -1 });
+blob(110, 0, 9, { c: LB, e: 'b108', g: 0.35, n: 0.4, f: -1 });
+ring(140, [[0, 1]], { c: BL, e: 'b108', g: 0.35, sp: 18, n: 0.8 });
+ring(150, [[0, 1]], { c: BL, e: 'b108', g: 0.0, h: 9, hg: 0.05, n: 0.8, hp: 1 });
+// banda azul media (ρ 175-230)
+ring(180, [[0, 1]], { c: BL, e: 'b196', g: 0.20, rows: 2, h: 5, hg: 0.05, n: 0.6 });
+ring(197, [[0, 1]], { c: LB, e: 'b196', g: 0.5, h: 7, hg: 0.33, n: 0.5, hp: 1 });
+ring(196, [[0, 1]], { c: LB, e: 'b196', g: 0.2, rows: 4, h: 9, hg: 0.1, n: 0.5, hp: 1.2, f: 1 });
+blob(198, 0.74, 10, { c: LB, e: 'b196', g: 0.6, n: 0.4, f: -1 });
+ring(222, [[0, 1]], { c: BL, e: 'b222', g: 0.42, rows: 2, h: 7, hg: 0.21, n: 0.6 });
+// hexágono grande (ρ ≈ 246): pista naranja de puntos + fila azul
+ring(246, [[0, 1]], { dash: [36, 0.68, 6], rows: 2, sig: 1.0, c: [0.95, 0.6, 0.16], e: 'o246', g: 0.8, h: 4, hg: 0.06, n: 0.7 });
+ring(240, [[0, 1]], { c: BL, e: 'b246', g: 0.55, rows: 2, h: 6, hg: 0.16, n: 0.6 });
+ring(262, [[0.62, 0.76], [0.88, 0.96]], { c: BL, e: 'b246', g: 0.3, h: 5, hg: 0.06, n: 0.6 });
+// circuito 1 (ρ 300-345): tronco doble con una "píldora"
+const C1 = { c: OR, e: 'o300', g: 0.42, h: 7, hg: 0.112, n: 0.6, hp: 1 };
+ring(326, [[0, 0.13]], { ...C1, rows: 2 });
+seg(326, 0.13, 305, 0.19, C1);
+ring(305, [[0.19, 0.50]], C1);
+seg(305, 0.50, 326, 0.56, C1);
+ring(326, [[0.56, 1]], { ...C1, rows: 2, c: YE });
+seg(330, 0.13, 344, 0.18, { ...C1, g: 0.315 });
+ring(344, [[0.18, 0.50]], { ...C1, g: 0.315 });
+seg(344, 0.50, 330, 0.555, { ...C1, g: 0.28 });
+pad(318, 0.15, 4.5, { c: YE, e: 'o300', g: 0.385, sp: 3.5 });
+pad(318, 0.545, 4.5, { c: YE, e: 'o300', g: 0.385, sp: 3.5 });
+blob(328, 0.68, 4.5, { c: YE, e: 'o300', g: 0.245, n: 0.9 });
+blob(330, 0.75, 4, { c: YE, e: 'o300', g: 0.21, n: 0.9 });
+// anillos azules exteriores y vetas desenfocadas
+ring(350, [[0.08, 1]], { c: BL, e: 'b350', g: 0.30, h: 9, hg: 0.12, n: 0.6 });
+ring(375, [[0.1, 0.3], [0.6, 0.85]], { c: BL, e: 'b350', g: 0.0, h: 7, hg: 0.08, n: 0.8, hp: 1 });
+ring(400, [[0, 0.1], [0.15, 0.3], [0.37, 0.45], [0.5, 0.72], [0.77, 0.92], [0.97, 1]], { c: BL, e: 'b396', g: 0.21, h: 10, hg: 0.16, n: 0.6 });
+ring(430, [[0.05, 0.25], [0.45, 0.7]], { c: BL, e: 'b456', g: 0.0, h: 7, hg: 0.08, n: 0.8, hp: 1 });
+ring(455, [[0, 0.08], [0.3, 0.4], [0.52, 0.72], [0.8, 0.85]], { c: BL, e: 'b456', g: 0.28, h: 10, hg: 0.13, n: 0.6 });
+// bruma naranja entre circuitos (desenfoque de fondo)
+ring(425, [[0, 1]], { c: OR, e: 'o510', g: 0, h: 26, hg: 0.018, hp: 1, n: 0.7 });
+ring(282, [[0, 1]], { c: OR, e: 'o300', g: 0, h: 14, hg: 0.024, hp: 1, n: 0.7 });
+ring(480, [[0, 1]], { c: OR, e: 'o510', g: 0.21, sp: 14, n: 0.7 });
+// circuito 2 (ρ 490-545): tronco triple, píldora y núcleo amarillo desenfocado
+const C2 = { c: OR, e: 'o510', g: 0.5, h: 8, hg: 0.112, n: 0.6, rows: 2, hp: 1 };
+ring(511, [[0, 0.33], [0.48, 1]], C2);
+ring(495, [[0, 0.32], [0.49, 1]], { ...C2, rows: 1, g: 0.21, hg: 0.048 });
+seg(516, 0.33, 545, 0.40, { ...C2, rows: 1, hg: 0.048 });
+ring(545, [[0.40, 0.53]], { ...C2, rows: 1, c: YE, hg: 0.048 });
+seg(545, 0.53, 516, 0.48, { ...C2, rows: 1, hg: 0.048 });
+ring(530, [[0.03, 0.33], [0.55, 0.9]], { ...C2, rows: 1, g: 0.196, hg: 0.048 });
+pad(522, 0.47, 5, { c: YE, e: 'o510', g: 0.42, sp: 3.5 });
+blob(528, 0.50, 9, { c: YE, e: 'o510', g: 0.21, n: 0.8 });
+blob(525, 0.48, 14, { c: DO, e: 'o510', g: 0.10 });
+// anillos azules del borde
+ring(560, [[0.05, 0.12], [0.22, 0.32], [0.55, 0.62]], { c: BL, e: 'b576', g: 0.3, h: 5, hg: 0.06, n: 0.7 });
+ring(580, [[0, 0.47], [0.52, 1]], { c: BL, e: 'b576', g: 0.28, rows: 2, h: 10, hg: 0.15, n: 0.6 });
+// tallos radiales sobre los espejos: con el anillo 580 forman las "Y" azules de los bordes
+seg(582, 0, 720, 0, { c: BL, e: 'b576', g: 0.28, h: 6, hg: 0.10, n: 0.6 });
+seg(582, 1, 720, 1, { c: BL, e: 'b576', g: 0.28, h: 6, hg: 0.10, n: 0.6 });
+// pistas horizontales junto al eje (bordes izquierdo y derecho del cuadro)
+segXY(598, 54, 720, 54, { c: OR, e: 'o640', g: 0.35, h: 6, hg: 0.096, n: 0.6 });
+segXY(560, 12, 720, 12, { c: BL, e: 'b694', g: 0.2, h: 5, hg: 0.06, n: 0.6 });
+ring(600, [[0.32, 0.45]], { c: OR, e: 'o640', g: 0.28, n: 0.6 });
+// circuito 3 (ρ 615-670): dos "cajas" de pistas
+const C3 = { c: OR, e: 'o640', g: 0.56, h: 9, hg: 0.176, n: 0.6, hp: 1 };
+ring(637, [[0.05, 0.40], [0.55, 0.95]], { ...C3, rows: 2 });
+ring(620, [[0.07, 0.42], [0.56, 0.95]], { ...C3, g: 0.245, hg: 0.048 });
+ring(655, [[0.05, 0.40], [0.55, 0.92]], { ...C3, g: 0.315, hg: 0.048 });
+ring(668, [[0.05, 0.18], [0.55, 0.9]], { ...C3, g: 0.175, hg: 0.032 });
+seg(620, 0.05, 668, 0.05, { ...C3, g: 0.245, hg: 0.032 });
+seg(620, 0.95, 668, 0.90, { ...C3, g: 0.245, hg: 0.032 });
+ring(690, [[0.1, 0.35], [0.55, 0.75]], { c: BL, e: 'b694', g: 0.28, h: 11, hg: 0.14, n: 0.6 });
+ring(752, [[0.2, 0.8]], { c: BL, e: 'b752', g: 0.42, h: 12, hg: 0.28, n: 0.6 });
+
+// ---------- Texturas de datos ----------
+const MAXE = 128, NE = EL.length;
+const eData = new Float32Array(MAXE * 6 * 4);
+const eTex = new THREE.DataTexture(eData, MAXE, 6, THREE.RGBAFormat, THREE.FloatType);
+eTex.magFilter = eTex.minFilter = THREE.NearestFilter;
+EL.forEach((e, i) => {
+  const row = (r, v) => eData.set(v, (r * MAXE + i) * 4);
+  row(0, e.t === 0 ? [e.a[0], e.a[1], e.b[0], e.b[1]] : [e.a[0], e.a[1], e.R, 0]);
+  row(1, [e.t, e.rows || 1, e.sp || 4.5, e.sig || 0.85]);
+  row(2, [e.c[0], e.c[1], e.c[2], (e.h || 0) * HALO]);
+  row(3, [0, 0, (e.n || 0) * NOISE, i * 7.31 + SEED * 13.7]);
+  row(4, [e.dash ? e.dash[0] : 0, e.dash ? e.dash[1] : 1, e.dash ? e.dash[2] || 0 : 0, 0]);   // trazos: período (px), fracción encendida, fase
+  // caja de alcance en (u, v) para descartar rápido (una sola lectura por elemento)
+  let lo, hi;
+  if (e.t === 0) { const m = ((e.rows || 1) - 1) * 2.25 + 3 * (e.h || 0) * HALO + 3; lo = [Math.min(e.a[0], e.b[0]) - m, Math.min(e.a[1], e.b[1]) - m]; hi = [Math.max(e.a[0], e.b[0]) + m, Math.max(e.a[1], e.b[1]) + m]; }
+  else { const m = e.t === 1 ? e.R + 4 : 3 * e.R; lo = [e.a[0] - m, e.a[1] - m]; hi = [e.a[0] + m, e.a[1] + m]; }
+  row(5, [lo[0], hi[0], lo[1], hi[1]]);
+});
+eTex.needsUpdate = true;
+// Índice por franjas de u (24 px): cada píxel recorre solo los elementos cuya caja toca su franja
+const BIN = 24, NBIN = 32;
+const lists = Array.from({ length: NBIN }, () => []);
+for (let i = 0; i < NE; i++) { const lo = eData[(5 * MAXE + i) * 4], hi = eData[(5 * MAXE + i) * 4 + 1];
+  for (let b = Math.max(0, Math.floor(lo / BIN)); b <= Math.min(NBIN - 1, Math.floor(hi / BIN)); b++) lists[b].push(i); }
+const MAXL = Math.max(...lists.map((l) => l.length)) + 1;
+const iData = new Float32Array(MAXL * NBIN * 4).fill(-1);
+lists.forEach((l, b) => l.forEach((i, j) => { iData[(b * MAXL + j) * 4] = i; }));
+const iTex = new THREE.DataTexture(iData, MAXL, NBIN, THREE.RGBAFormat, THREE.FloatType);
+iTex.magFilter = iTex.minFilter = THREE.NearestFilter; iTex.needsUpdate = true;
+
+// ---------- Renderer ----------
+const canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, preserveDrawingBuffer: !Q.has('play') });
+renderer.setPixelRatio(Q.has('play') ? Math.min(2, devicePixelRatio) : 1);
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+const scene = new THREE.Scene();
+const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+const U = {
+  uRes: { value: new THREE.Vector2(1, 1) }, uK: { value: 1 }, uN: { value: NE }, uT: { value: 0 },
+  uSpark: { value: SPARK }, uSeed: { value: SEED }, uX3: { value: Q.has('x3') ? 1 : 0 }, uE: { value: eTex }, uI: { value: iTex },
+  uSparkI: { value: 0 },
+};
+const mat = new THREE.ShaderMaterial({
+  uniforms: U, depthTest: false, depthWrite: false,
+  vertexShader: `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: `
+    precision highp float;
+    uniform vec2 uRes;
+    uniform float uK, uT, uSpark, uSeed, uX3, uSparkI;
+    uniform int uN;
+    uniform sampler2D uE, uI;
+    const float MAXE = ${MAXE.toFixed(1)}, DUR = ${DUR.toFixed(1)}, NT = 20.0;
+
+    float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+    // ruido de valor: x espacial libre, tiempo periódico con NT celdas por loop
+    float tnoise(float x, float tc, float sd) {
+      float xi = floor(x), xf = fract(x), ti = floor(tc), tf = fract(tc);
+      float t0 = mod(ti, NT), t1 = mod(ti + 1.0, NT);
+      float a = hash(vec2(xi + sd, t0)), b = hash(vec2(xi + 1.0 + sd, t0));
+      float c = hash(vec2(xi + sd, t1)), d = hash(vec2(xi + 1.0 + sd, t1));
+      vec2 w = smoothstep(0.0, 1.0, vec2(xf, tf));
+      return mix(mix(a, b, w.x), mix(c, d, w.x), w.y);
+    }
+
+    void main() {
+      vec2 px = gl_FragCoord.xy;
+      // px del cuadro de referencia, y hacia arriba, origen en el centro; se escala por altura y se centra
+      vec2 p = (px - uRes * 0.5) / uK;
+      // pliegue D3: espejos en 0°, 60° y 120°
+      float r = length(p);
+      float th = mod(atan(p.y, p.x), 2.0943951);
+      if (th > 1.0471976) th = 2.0943951 - th;
+      vec2 q = r * vec2(cos(th), sin(th));
+      vec2 w = vec2(dot(q, vec2(0.8660254, 0.5)), dot(q, vec2(-0.5, 0.8660254)));   // (u, v): u = ρ·√3/2, v a lo largo del lado
+      float tc = uT / DUR * NT;
+
+      vec3 acc = vec3(0.0);
+      float bin = min(floor(w.x / ${BIN.toFixed(1)}), ${(NBIN - 1).toFixed(1)});
+      for (int j = 0; j < ${MAXL}; j++) {
+        float fi = texture2D(uI, vec2((float(j) + 0.5) / ${MAXL.toFixed(1)}, (bin + 0.5) / ${NBIN.toFixed(1)})).r;
+        if (fi < 0.0) break;
+        float fx = (fi + 0.5) / MAXE;
+        vec4 X = texture2D(uE, vec2(fx, 11.0 / 12.0));
+        if (w.x < X.x || w.x > X.y || w.y < X.z || w.y > X.w) continue;
+        vec4 A = texture2D(uE, vec2(fx, 1.0 / 12.0));
+        vec4 B = texture2D(uE, vec2(fx, 3.0 / 12.0));
+        vec4 C = texture2D(uE, vec2(fx, 5.0 / 12.0));
+        vec4 D = texture2D(uE, vec2(fx, 7.0 / 12.0));
+        if (D.x + D.y <= 0.0) continue;
+        float al, pe, L, dots = 0.0, halo = 0.0;
+        if (B.x < 0.5) {                                   // segmento de puntos
+          vec2 ba = A.zw - A.xy; L = length(ba);
+          vec2 dir = ba / max(L, 1e-3), pa = w - A.xy;
+          al = dot(pa, dir); pe = dir.x * pa.y - dir.y * pa.x;
+          float hw = (B.y - 1.0) * 2.25;
+          float ae = max(0.0, max(-al, al - L)), de = max(0.0, abs(pe) - hw);
+          float reach = 3.0 * C.w + 3.0;
+          if (ae > reach || de > reach) continue;
+          float k = clamp(floor(pe / 4.5 + (B.y - 1.0) * 0.5 + 0.5), 0.0, B.y - 1.0);
+          float lp = pe - (k - (B.y - 1.0) * 0.5) * 4.5;
+          float la = al - (floor(al / B.z) + 0.5) * B.z;
+          float inside = step(0.0, al) * step(al, L);
+          dots = exp(-(la * la + lp * lp) / (2.0 * B.w * B.w)) * inside;
+          vec4 E = texture2D(uE, vec2(fx, 9.0 / 12.0));
+          if (E.x > 0.0) dots *= step(fract((al + E.z) / E.x), E.y);
+          if (C.w > 0.0) halo = exp(-(ae * ae + de * de) / (2.0 * C.w * C.w));
+        } else if (B.x < 1.5) {                            // círculo de puntos (pad)
+          vec2 d = w - A.xy; float dl = length(d);
+          pe = dl - A.z;
+          if (abs(pe) > 4.0) continue;
+          float ang = atan(d.y, d.x); float n = max(3.0, floor(6.2831853 * A.z / B.z));
+          float la = (fract(ang / 6.2831853 * n) - 0.5) * 6.2831853 * A.z / n;
+          al = ang * A.z;
+          dots = exp(-(la * la + pe * pe) / (2.0 * B.w * B.w));
+        } else {                                           // mancha gaussiana
+          vec2 d = w - A.xy; float d2 = dot(d, d);
+          if (d2 > 9.0 * A.z * A.z) continue;
+          al = d.x + d.y;
+          dots = exp(-d2 / (2.0 * A.z * A.z));
+        }
+        float nz = 1.0;
+        if (D.z > 0.0) nz = mix(1.0, smoothstep(0.25, 0.75, tnoise(al / 34.0, tc, D.w)) * 1.4, D.z);
+        vec3 hc = C.r > C.b ? vec3(0.80, 0.27, 0.03) : C.rgb;      // el resplandor naranja es más rojo que los puntos
+        acc += (C.rgb * D.x * dots + hc * D.y * halo) * nz;
+      }
+
+      // polvo de chispas azules (celdas de 9 px en la cuña, parpadeo periódico)
+      if (uSpark > 0.0 && r > 70.0) {
+        vec2 id = floor(w / 9.0);
+        float h = hash(id + uSeed * 3.1);
+        if (h < 0.10 * uSpark) {
+          vec2 c = (id + 0.25 + 0.5 * vec2(hash(id + 7.7), hash(id + 3.3))) * 9.0;
+          vec2 d = w - c;
+          float k = floor(1.0 + 3.0 * hash(id + 1.9));
+          float f = pow(max(0.0, sin(6.2831853 * (uT / DUR * k + hash(id + 5.1)))), 6.0);
+          acc += vec3(0.25, 0.5, 1.0) * 0.35 * uSparkI * f * exp(-dot(d, d) / 1.2);
+        }
+      }
+
+      vec3 col = vec3(8.0, 10.0, 35.0) / 255.0 + acc;
+      if (uX3 > 0.5) col = vec3(min(1.0, col.r * 3.0), min(1.0, col.g * 3.0), min(1.0, (col.b * 255.0 - 30.0) * 2.5 / 255.0 + 30.0 / 255.0));
+      col += (fract(sin(dot(px, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;   // tramado
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+});
+const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat); quad.frustumCulled = false; scene.add(quad);
+
+function seek(sec) {
+  const t = ((sec % DUR) + DUR) % DUR;
+  const th = Math.min(1, env('TH', t)), bb = Math.min(1, env('BB', t));
+  EL.forEach((e, i) => {
+    const k = env(e.e, t) * DIM * 1.04 * (GAIN[e.e] || 1);   // 1.04: brillo medio del cuadro igual al original
+    let gd = 1, gh = 1;
+    if (e.f === 1) { gd = th; gh = th; }        // banda gruesa: solo mientras está encendida (TH)
+    if (e.f === -1) gd = bb;                    // manchas desenfocadas (BB)
+    eData[(3 * MAXE + i) * 4] = (e.g || 0) * k * gd;
+    eData[(3 * MAXE + i) * 4 + 1] = (e.hg || 0) * HALO * Math.pow(k, e.hp || 1.5) * gh;
+  });
+  eTex.needsUpdate = true;
+  U.uT.value = t;
+  U.uSparkI.value = DIM * (0.3 + 0.7 * env('b108', t));
+  renderer.render(scene, camera);
+}
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false);
+  const buf = renderer.getDrawingBufferSize(new THREE.Vector2());
+  U.uRes.value.copy(buf); U.uK.value = buf.y / REF.h;     // se escala por altura; en pantallas más angostas se recortan los lados
+}
+
+resize();
+let lastT = qn('t', 0);
+addEventListener('resize', () => { resize(); seek(lastT); });
+window.DUR = DUR;
+window.stats = { elementos: NE, bandas: Object.keys(ENV).length, muestras: NS };
+window.seek = (s) => { lastT = s; seek(s); };
+window.seek(lastT);
+if (Q.has('play')) {
+  const t0 = performance.now() - lastT * 1000;
+  const loop = (now) => { window.seek(((now - t0) / 1000) % DUR); requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Energy Sphere Loop</title>
+<!--
+  Réplica del banner "Energy" (ref/: cuadros del video original de 8 s, 1302×478).
+  Una esfera enorme de partículas azules (centro ≈ (645, 218), radio ≈ 372: se sale por arriba y por abajo) sobre un
+  degradado azul petróleo → azul marino. El limbo izquierdo y el de arriba a la izquierda están encendidos y se deshacen
+  en fibras finas, como pelo agitado, que se doblan y cambian todo el tiempo; el resto de la cara es una bruma granulada
+  que titila. A la izquierda, un plano de puntos blancos en filas (en perspectiva: filas más juntas arriba) ondula
+  arriba y abajo. A la derecha de la esfera parpadean, de vez en cuando, pequeñas llamadas HUD (cuatro cuadritos y una
+  línea guía). Como el original, el loop es de ida y vuelta (boomerang): avanza 4 s y retrocede 4 s (medido: el cuadro k
+  del original es casi igual al 239 − k).
+  Coordenadas: px del cuadro de referencia (x a la derecha, y hacia abajo). El cuadro se escala por altura y se centra.
+  Loop determinista (window.seek): todo depende de τ(t) = 4 − |4 − t|, que vale 0 en t = 0 y en t = DUR.
+  Parámetros: ?play · ?t=2 · ?dur=8 · ?seed=7 · ?dim=1 (intensidad de la esfera y los puntos)
+              ?haze=1 (bruma suave de la esfera) · ?grain=1 (cantidad de partículas) · ?fibers=1 (cantidad de fibras)
+              ?turb=1 (cuánto se agitan las fibras) · ?waves=1 (amplitud de las ondas del plano de puntos)
+              ?dots=1 (brillo de los puntos) · ?hud=1 (1 = llamadas HUD; 0 = sin ellas)
+  Ajuste fino: ?speckle=0.35 (moteado de la bruma) · ?spkf=0.2 (tamaño de las motas, 1/px) · ?fold=0.8 (pliegues del limbo)
+              ?hair=0.6 (pelusa que asoma del borde) · ?rwout=0.04 (nitidez del borde izquierdo) · ?web=1 (red de fibras
+              tenues en la cara) · ?veins=1 (vetas horizontales arriba) · ?ggain=8 · ?fgain=12 (brillo del grano y de las fibras)
+  Cómo está hecho: un shader de pantalla completa pinta el fondo (polinomio ajustado a la media del original) y la bruma
+  de la esfera (perfil del limbo medido por ángulo, borde deformado con ruido, moteado fino); encima, en mezcla aditiva,
+  ≈ 90 000 partículas de grano, ≈ 7 000 fibras (cadenas de 16 puntos que siguen un campo de ruido), el plano de puntos
+  y las llamadas HUD.
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: rgb(7, 47, 92); overflow: hidden; }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+</style>
+<script type="importmap">{ "imports": { "three": "./node_modules/three/build/three.module.js" } }</script>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<script type="module">
+import * as THREE from 'three';
+THREE.ColorManagement.enabled = false;                    // los colores medidos se usan tal cual (sRGB)
+
+const Q = new URLSearchParams(location.search);
+const qn = (k, d) => (Q.has(k) ? Number(Q.get(k)) : d);
+const DUR = qn('dur', 8);
+const REF = { w: 1302, h: 478 };
+const SEED = qn('seed', 7), DIM = qn('dim', 1), HAZE = qn('haze', 1), GRAIN = qn('grain', 1), FIBERS = qn('fibers', 1);
+const TURB = qn('turb', 1), WAVES = qn('waves', 1), DOTS = qn('dots', 1), HUD = qn('hud', 1);
+const SPH = { x: 645, y: 218, r: 372 };                   // esfera medida en la media temporal del original
+
+// ---------- Tiempo de ida y vuelta ----------
+const tauOf = (t) => { const T = ((t % DUR) + DUR) % DUR, half = DUR / 2; return (half - Math.abs(T - half)) * 4 / half; };
+
+// ---------- Azar con semilla y ruido ----------
+function mulberry32(a) {
+  return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+const rnd = mulberry32(SEED);
+const range = (a, b) => a + (b - a) * rnd();
+// ruido de valor 3D suave (tabla con semilla), salida en −1…1
+const PERM = new Uint8Array(512); { const p = [...Array(256).keys()]; for (let i = 255; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [p[i], p[j]] = [p[j], p[i]]; } for (let i = 0; i < 512; i++) PERM[i] = p[i & 255]; }
+const VAL = new Float32Array(256).map(() => rnd() * 2 - 1);
+const fade = (t) => t * t * t * (t * (t * 6 - 15) + 10);
+function noise3(x, y, z) {
+  const xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z);
+  const xf = x - xi, yf = y - yi, zf = z - zi, u = fade(xf), v = fade(yf), w = fade(zf);
+  const X = xi & 255, Y = yi & 255, Z = zi & 255;
+  const h = (a, b, c) => VAL[PERM[PERM[PERM[(X + a) & 255] + ((Y + b) & 255)] + ((Z + c) & 255)]];
+  const l = (a, b, k) => a + (b - a) * k;
+  return l(l(l(h(0, 0, 0), h(1, 0, 0), u), l(h(0, 1, 0), h(1, 1, 0), u), v), l(l(h(0, 0, 1), h(1, 0, 1), u), l(h(0, 1, 1), h(1, 1, 1), u), v), w);
+}
+
+// ---------- Renderer ----------
+const canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, preserveDrawingBuffer: !Q.has('play') });
+renderer.setPixelRatio(Q.has('play') ? Math.min(2, devicePixelRatio) : 1);
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+const scene = new THREE.Scene();
+const camera = new THREE.OrthographicCamera(0, REF.w, 0, -REF.h, -10, 10);
+
+// ---------- Perfil del limbo por ángulo (medido en la media temporal, aporte sobre el fondo, G/B) ----------
+// θ en grados (0 = derecha, 90 = arriba), cada 30°. AMP: brillo extra del anillo; R0: radio del pico (en radios).
+const AMP_G = [1, 4, 5, 6, 9, 16, 19, 13, 2, 0, 0, 0, 1];
+const AMP_B = [4, 11, 13, 16, 28, 51, 42, 19, 1, 0, 0, 3, 4];
+const R0 = [0.86, 0.9, 0.86, 0.8, 0.82, 0.93, 0.81, 0.81, 0.8, 0.8, 0.85, 0.95, 0.86];
+const lut = (a, deg) => { const f = ((deg % 360) + 360) % 360 / 30, i = Math.floor(f), k = f - i; return a[i] + (a[i + 1] - a[i]) * k; };
+// densidad relativa (para repartir partículas y fibras): base de la cara + anillo
+const ring = (r, r0) => (r < r0 ? Math.exp(-(((r - r0) / 0.23) ** 2)) : Math.exp(-(((r - r0) / 0.17) ** 2)));
+const faceD = (x, y) => { const dx = x - SPH.x, dy = SPH.y - y, r = Math.hypot(dx, dy) / SPH.r; return r < 1 ? 7 * (1 - 0.5 * Math.max(0, -dy / SPH.r)) : 0; };
+const density = (x, y) => {
+  const dx = x - SPH.x, dy = SPH.y - y, r = Math.hypot(dx, dy) / SPH.r, deg = Math.atan2(dy, dx) * 180 / Math.PI;
+  const base = r < 1 ? 7 * (1 - 0.5 * Math.max(0, -dy / SPH.r)) : 0;
+  return base + lut(AMP_B, deg) * ring(r, lut(R0, deg));
+};
+
+// ---------- Fondo + bruma de la esfera: shader de pantalla completa ----------
+// Fondo: polinomio cúbico en (u, v) = (x/1302, y/478) ajustado por mínimos cuadrados a la media temporal fuera de la
+// esfera (error medio 0.8/255). Esquinas: arriba-izq. (7, 47, 81), abajo-izq. (7, 40, 101), arriba-der. (7, 35, 73), abajo-der. (6, 25, 83).
+const FIT = [
+  [6.901, 4.131, -0.186, -10.303, -1.745, 0.219, 6.858, 0.748, 1.888, -0.735],
+  [45.437, 78.311, 8.537, -146.52, -36.851, -17.742, 56.667, 20.488, 13.142, 2.738],
+  [76.508, 92.918, 44.259, -140.56, -68.784, 1.327, 45.775, 23.137, 32.425, -23.538],
+];
+const RW_OUT = qn('rwout', 0.04), FOLD = qn('fold', 0.8), HAIR = qn('hair', 0.6), SPK = qn('speckle', 0.35), SPK_F = qn('spkf', 0.2), VEIN = qn('veins', 1.0), WEB = qn('web', 1.0);
+const glArr = (a) => `float[13](${a.map((v) => v.toFixed(3)).join(', ')})`;
+const U = { uRes: { value: new THREE.Vector2(1, 1) }, uK: { value: 1 }, uHaze: { value: 0.88 * HAZE * DIM }, uTau: { value: 0 }, uTurb: { value: TURB } };
+const bgMat = new THREE.ShaderMaterial({
+  uniforms: U, depthTest: false, depthWrite: false,
+  vertexShader: `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: `
+    uniform vec2 uRes; uniform float uK, uHaze, uTau, uTurb;
+    // ruido simplex 3D (Ashima / Stefan Gustavson, dominio público)
+    vec3 mod289(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+    vec4 mod289(vec4 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+    vec4 permute(vec4 x) { return mod289(((x * 34.0) + 1.0) * x); }
+    vec4 taylorInvSqrt(vec4 r) { return 1.79284291400159 - 0.85373472095314 * r; }
+    float snoise(vec3 v) {
+      const vec2 C = vec2(1.0 / 6.0, 1.0 / 3.0); const vec4 D = vec4(0.0, 0.5, 1.0, 2.0);
+      vec3 i = floor(v + dot(v, C.yyy)); vec3 x0 = v - i + dot(i, C.xxx);
+      vec3 g = step(x0.yzx, x0.xyz); vec3 l = 1.0 - g; vec3 i1 = min(g.xyz, l.zxy); vec3 i2 = max(g.xyz, l.zxy);
+      vec3 x1 = x0 - i1 + C.xxx; vec3 x2 = x0 - i2 + C.yyy; vec3 x3 = x0 - D.yyy;
+      i = mod289(i);
+      vec4 p = permute(permute(permute(i.z + vec4(0.0, i1.z, i2.z, 1.0)) + i.y + vec4(0.0, i1.y, i2.y, 1.0)) + i.x + vec4(0.0, i1.x, i2.x, 1.0));
+      float n_ = 0.142857142857; vec3 ns = n_ * D.wyz - D.xzx;
+      vec4 j = p - 49.0 * floor(p * ns.z * ns.z); vec4 x_ = floor(j * ns.z); vec4 y_ = floor(j - 7.0 * x_);
+      vec4 x = x_ * ns.x + ns.yyyy; vec4 y = y_ * ns.x + ns.yyyy; vec4 h = 1.0 - abs(x) - abs(y);
+      vec4 b0 = vec4(x.xy, y.xy); vec4 b1 = vec4(x.zw, y.zw);
+      vec4 s0 = floor(b0) * 2.0 + 1.0; vec4 s1 = floor(b1) * 2.0 + 1.0; vec4 sh = -step(h, vec4(0.0));
+      vec4 a0 = b0.xzyw + s0.xzyw * sh.xxyy; vec4 a1 = b1.xzyw + s1.xzyw * sh.zzww;
+      vec3 p0 = vec3(a0.xy, h.x); vec3 p1 = vec3(a0.zw, h.y); vec3 p2 = vec3(a1.xy, h.z); vec3 p3 = vec3(a1.zw, h.w);
+      vec4 norm = taylorInvSqrt(vec4(dot(p0, p0), dot(p1, p1), dot(p2, p2), dot(p3, p3)));
+      p0 *= norm.x; p1 *= norm.y; p2 *= norm.z; p3 *= norm.w;
+      vec4 m = max(0.6 - vec4(dot(x0, x0), dot(x1, x1), dot(x2, x2), dot(x3, x3)), 0.0); m = m * m;
+      return 42.0 * dot(m * m, vec4(dot(p0, x0), dot(p1, x1), dot(p2, x2), dot(p3, x3)));
+    }
+    const float WEB = ${WEB.toFixed(3)};
+    const float VEIN = ${VEIN.toFixed(3)};
+    const float SPK = ${SPK.toFixed(3)}, SPK_F = ${SPK_F.toFixed(3)};
+    const float RW_OUT = ${RW_OUT.toFixed(3)}, FOLD = ${FOLD.toFixed(3)}, HAIR = ${HAIR.toFixed(3)};
+    const float AG[13] = ${glArr(AMP_G)};
+    const float AB[13] = ${glArr(AMP_B)};
+    const float RR[13] = ${glArr(R0)};
+    float lut(const float a[13], float deg) { float f = mod(deg, 360.0) / 30.0; int i = int(floor(f)); return mix(a[i], a[i + 1], f - floor(f)); }
+    float poly(float c0, float c1, float c2, float c3, float c4, float c5, float c6, float c7, float c8, float c9, vec2 q) {
+      float u = q.x, v = q.y;
+      return c0 + c1 * u + c2 * v + c3 * u * u + c4 * u * v + c5 * v * v + c6 * u * u * u + c7 * u * u * v + c8 * u * v * v + c9 * v * v * v;
+    }
+    void main() {
+      vec2 px = gl_FragCoord.xy;
+      vec2 p = vec2((px.x - uRes.x * 0.5) / uK + ${(REF.w / 2).toFixed(1)}, (uRes.y - px.y) / uK);
+      vec2 q = p / vec2(${REF.w.toFixed(1)}, ${REF.h.toFixed(1)});
+      vec3 col = vec3(
+        poly(${FIT[0].join(', ')}, q),
+        poly(${FIT[1].join(', ')}, q),
+        poly(${FIT[2].join(', ')}, q));
+      // bruma de la esfera: cara con un brillo base + anillo del limbo (más fuerte a la izquierda y arriba-izquierda)
+      vec2 d = vec2(p.x - ${SPH.x.toFixed(1)}, ${SPH.y.toFixed(1)} - p.y);
+      float r = length(d) / ${SPH.r.toFixed(1)}, deg = degrees(atan(d.y, d.x)) + 360.0;
+      float r0 = lut(RR, deg);
+      // el borde se deforma (lóbulos y entrantes que cambian despacio) y el anillo tiene pliegues y "pelo" radial
+      vec2 dn = d / max(1.0, length(d));
+      float wL = smoothstep(0.25, -0.55, dn.x);                // el borde izquierdo es irregular y nítido; el derecho, liso y suave
+      float warp = (snoise(vec3(dn * 2.0, uTau * 0.3)) * 0.02 + snoise(vec3(dn * 5.0 + 7.0, uTau * 0.45)) * 0.025 + snoise(vec3(dn * 13.0 + 3.0, uTau * 0.9)) * 0.012) * uTurb * mix(0.2, 1.0, wL);
+      // mechón fijo a media altura del limbo izquierdo (medido en la media: el borde llega a x ≈ 258 en y ≈ 240)
+      float tuft = 0.06 * (1.0 - 0.5 * uTau / 4.0) * exp(-pow((mod(deg, 360.0) - 178.0) / 9.0, 2.0)) * (0.8 + 0.4 * snoise(vec3(dn * 8.0, uTau * 0.6)));
+      float rw = r - warp - tuft;
+      // perfil medido en cuadros sueltos: sube hacia el pico, meseta (≈ 0.6) y corte brusco en el borde (r ≈ 1)
+      float cliff = 1.0 - smoothstep(0.975, 0.975 + mix(0.14, RW_OUT, wL), rw);
+      float rg = rw < r0 ? exp(-pow((rw - r0) / 0.23, 2.0)) : mix(1.0, 0.6, smoothstep(r0, r0 + 0.12, rw)) * cliff;
+      float fold = clamp(1.0 + 0.6 * snoise(vec3(p * 0.011, uTau * 0.45 + 3.0)) + 0.45 * snoise(vec3(p * 0.03, uTau * 0.7 + 9.0)), 0.25, 1.9);
+      float ang = atan(dn.y, dn.x);
+      float hair = max(0.0, snoise(vec3(cos(ang) * 40.0, sin(ang) * 40.0, rw * 9.0 - uTau * 0.9)) * 0.6 + snoise(vec3(p * 0.06, uTau * 1.4)) * 0.6 + 0.15);
+      rg *= mix(1.0, fold, FOLD) * uTurb + (1.0 - uTurb);
+      rg += 0.25 * exp(-pow((rw - 0.982) / 0.014, 2.0)) * fold;                       // filo encendido del borde
+      rg += HAIR * uTurb * pow(hair, 2.0) * smoothstep(0.97, 1.0, rw) * exp(-max(0.0, rw - 1.0) / 0.03);   // pelusa que asoma del borde
+      // moteado fino: la bruma está hecha de motas de ≈ 2–3 px que cambian rápido (como partículas densas)
+      vec2 pk = p * SPK_F;
+      float sp = 0.5 + 0.5 * snoise(vec3(pk, uTau * 6.0)) * 0.75 + 0.5 * snoise(vec3(pk * 2.1 + 5.0, uTau * 8.0)) * 0.4;
+      rg *= mix(1.0, sp * sp * 2.6, SPK);
+      float face = (1.0 - smoothstep(0.97, 1.01, rw)) * (1.0 - 0.5 * max(0.0, -d.y / ${SPH.r.toFixed(1)}));
+      vec2 gb = vec2(4.0, 7.0) * face * mix(1.0, sp * sp * 2.6, SPK * 0.5) + vec2(lut(AG, deg), lut(AB, deg)) * rg;
+      col += vec3(0.16 * gb.y, gb.x, gb.y) * uHaze;
+      // red de fibras tenues sobre toda la cara (crestas finas de ruido que cambian despacio)
+      float web = pow(1.0 - abs(snoise(vec3(p * 0.022, uTau * 0.5 + 20.0))), 10.0) + 0.6 * pow(1.0 - abs(snoise(vec3(p * 0.05 + 3.0, uTau * 0.9))), 12.0);
+      col += vec3(0.6, 2.0, 4.5) * WEB * web * (1.0 - smoothstep(0.95, 1.01, rw)) * (0.6 + 0.08 * gb.y) * (0.45 + 0.55 * wL) * uHaze;
+      float vet = snoise(vec3(p.x * 0.006, (p.y + 0.00025 * (p.x - 640.0) * (p.x - 640.0)) * 0.11, uTau * 0.35));
+      col += vec3(0.5, 1.6, 4.0) * VEIN * max(0.0, vet) * smoothstep(0.98, 0.8, rw) * smoothstep(300.0, 60.0, p.y) * uHaze;
+      // punto caliente arriba a la izquierda (medido en la media: hasta ≈ (27, 85, 179) en (390, 5))
+      vec2 hs = (p - vec2(382.0, 4.0)) / vec2(40.0, 32.0);
+      col += vec3(18.0, 17.0, 64.0) * exp(-dot(hs, hs)) * uHaze * (0.85 + 0.3 * snoise(vec3(p * 0.03, uTau * 0.7)));
+      // reflejo azul en el limbo de abajo a la derecha (≈ +15 en B entre 290° y 335°)
+      float rimA = smoothstep(280.0, 300.0, mod(deg, 360.0)) * (1.0 - smoothstep(330.0, 345.0, mod(deg, 360.0)));
+      col += vec3(1.0, 1.0, 16.0) * rimA * exp(-pow((rw - 0.98) / 0.07, 2.0)) * uHaze * 0.85;
+      col = col / 255.0;
+      col += (fract(sin(dot(px, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;   // tramado contra bandas
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+});
+const bg = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), bgMat); bg.frustumCulled = false; bg.renderOrder = 0; scene.add(bg);
+
+// ---------- Material de puntos (aditivo, color por punto) ----------
+const pMat = new THREE.ShaderMaterial({
+  uniforms: { uK: { value: 1 } }, transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending,
+  vertexShader: `uniform float uK; attribute float aSize; attribute vec3 aCol; varying vec3 vCol;
+    void main() { vCol = aCol; gl_PointSize = max(1.5, aSize * uK * 1.6); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `varying vec3 vCol;
+    void main() { vec2 c = gl_PointCoord - 0.5; float a = exp(-dot(c, c) * 14.0); gl_FragColor = vec4(vCol * a, 1.0); }`,
+});
+function makePoints(n, order) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n * 3), 3));
+  g.setAttribute('aCol', new THREE.BufferAttribute(new Float32Array(n * 3), 3));
+  g.setAttribute('aSize', new THREE.BufferAttribute(new Float32Array(n), 1));
+  const m = new THREE.Points(g, pMat); m.frustumCulled = false; m.renderOrder = order; scene.add(m);
+  return g;
+}
+const C_SPH = [0.16, 0.47, 1.0];                         // tono del aporte de la esfera (R:G:B medido en el limbo)
+
+// ---------- Grano: partículas sueltas repartidas según la densidad de la esfera ----------
+const NG = Math.round(90000 * GRAIN);
+const GR = [];
+{
+  const maxD = 60;
+  while (GR.length < NG) {
+    const x = range(SPH.x - SPH.r * 1.08, SPH.x + SPH.r * 1.05), y = range(-10, REF.h + 10);
+    const dd = density(x, y), rg = dd - faceD(x, y);
+    if (rnd() * maxD > dd) continue;
+    const inRing = rnd() * dd < rg;                         // del anillo (más brillante) o de la cara (más tenue)
+    GR.push({ x, y, a: (inRing ? 1 : 0.65) * range(0.3, 1), ph: range(0, 6.283), w: range(10, 24), s: range(1.0, 1.6) });
+  }
+}
+const gGeo = makePoints(NG, 2);
+const G_GAIN = qn('ggain', 8), F_GAIN = qn('fgain', 12);
+
+// ---------- Fibras: cadenas de partículas que nacen en el limbo y se curvan con un campo de ruido ----------
+// Raíces repartidas por la densidad del limbo (izquierda y arriba-izquierda). Cada fibra sale hacia afuera y se dobla
+// siguiendo el ruido; el ruido cambia rápido (≈ 0.3 s), así que las fibras se rehacen todo el tiempo, como en el original.
+const NF = Math.round(7000 * FIBERS), FL = 16;
+const FIB = [];
+while (FIB.length < NF) {
+  const deg = range(0, 360), r = range(0.6, 1.0);
+  const rad = deg * Math.PI / 180;
+  const x = SPH.x + Math.cos(rad) * r * SPH.r, y = SPH.y - Math.sin(rad) * r * SPH.r;
+  if (rnd() * 55 > lut(AMP_B, deg) * ring(r, lut(R0, deg))) continue;
+  FIB.push({ x, y, rad, len: range(8, 34) * (r > 0.88 ? 1.4 : 0.8), a: range(0.3, 1), ph: rnd() * 100, out: range(-0.3, 1) });
+}
+const fGeo = makePoints(NF * FL, 3);
+
+// ---------- Plano de puntos de la izquierda (filas en perspectiva que ondulan) ----------
+// Medido en x = 100: filas en y ≈ 36, 61, 88, 116, 137, 187, 246, 314 (más separadas abajo); puntos cada ≈ 10–13 px,
+// con huecos. Las filas suben y bajan 25–65 px (más abajo, más amplitud) con un ciclo de ≈ 2.9 s y otro más corto.
+const ROWS = [];
+for (let y = -30, j = 0; y < REF.h + 60; y += 21 + 0.17 * Math.max(0, y), j++) ROWS.push({ y, j });
+const DOTP = [];
+for (const row of ROWS) {
+  const sx = 8 + 0.006 * Math.max(0, row.y);
+  for (let x = -6 + rnd() * sx; x < 330; x += sx) if (rnd() < 0.85) DOTP.push({ x: x + range(-1.5, 1.5), y0: row.y, a: range(0.5, 1), s: range(1.6, 2.6), j: row.j });
+}
+const dGeo = makePoints(DOTP.length, 1);
+const waveY = (x, y0, tau) => {
+  const A = (8 + 0.14 * Math.max(0, y0)) * WAVES;
+  return A * (0.65 * Math.sin(x * 0.024 + y0 * 0.006 - tau * 2.17 + 1.1) + 0.28 * Math.sin(-x * 0.041 + y0 * 0.011 - tau * 3.1 + 2.4)
+    + 0.25 * Math.sin(x * 0.011 - tau * 1.2 + y0 * 0.003));
+};
+
+// ---------- Llamadas HUD que parpadean a la derecha de la esfera ----------
+// Medidas (τ de ida, posición del bloque de cuadritos): aparecen y parpadean cuadro sí / cuadro no.
+const HUDS = HUD ? [[0.0, 0.26, 1093, 99], [0.92, 1.16, 1075, 293], [1.74, 1.88, 1063, 24], [2.32, 2.56, 1099, 116],
+  [2.96, 3.22, 1104, 126], [3.64, 3.82, 1120, 277]] : [];
+const HUD_N = 8 + 70;
+const hGeo = makePoints(HUDS.length * HUD_N, 6);
+
+// ---------- Tiempo ----------
+const smooth = (e0, e1, x) => { const k = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return k * k * (3 - 2 * k); };
+function put(geo, i, x, y, c, k, size) {
+  const P = geo.attributes.position.array, C = geo.attributes.aCol.array, S = geo.attributes.aSize.array;
+  P[i * 3] = x; P[i * 3 + 1] = -y; P[i * 3 + 2] = 0;
+  C[i * 3] = c[0] * k / 255; C[i * 3 + 1] = c[1] * k / 255; C[i * 3 + 2] = c[2] * k / 255; S[i] = size;
+}
+function done(geo) { for (const k of ['position', 'aCol', 'aSize']) geo.attributes[k].needsUpdate = true; }
+
+function seek(sec) {
+  const tau = tauOf(sec);
+  U.uTau.value = tau;
+  // grano: tiembla unos px y titila rápido
+  GR.forEach((p, i) => {
+    const nx = noise3(p.x * 0.02, p.y * 0.02, tau * 5), ny = noise3(p.x * 0.02 + 31.7, p.y * 0.02, tau * 5);
+    const tw = 0.6 + 0.4 * Math.sin(p.ph + tau * p.w);
+    const mot = Math.max(0, 0.35 + noise3(p.x * 0.09, p.y * 0.09, tau * 4 + 50) * 1.6);
+    put(gGeo, i, p.x + nx * 4 * TURB, p.y + ny * 4 * TURB, C_SPH, G_GAIN * p.a * tw * mot * DIM, p.s);
+  });
+  done(gGeo);
+  // fibras: se integran paso a paso en un campo de dirección que mezcla "hacia afuera" con ruido
+  let k = 0;
+  for (const f of FIB) {
+    let x = f.x, y = f.y;
+    const step = f.len / FL;
+    const flick = 0.55 + 0.45 * Math.sin(f.ph + tau * 9);
+    for (let s = 0; s < FL; s++) {
+      const n = noise3(x * 0.06, y * 0.06, tau * 5 + f.ph * 0.01) + 0.6 * noise3(x * 0.017 + 9, y * 0.017, tau * 0.8);
+      const ang = f.rad + Math.PI * (f.out < 0 ? 0.5 : 0) + n * 4.0 * TURB;
+      x += Math.cos(ang) * step; y -= Math.sin(ang) * step;
+      const fadeT = (1 - s / FL) ** 0.7;
+      put(fGeo, k++, x, y, C_SPH, F_GAIN * f.a * fadeT * flick * DIM, 1.1);
+    }
+  }
+  done(fGeo);
+  // plano de puntos
+  DOTP.forEach((d, i) => {
+    const y = d.y0 + waveY(d.x, d.y0, tau);
+    const dr = Math.hypot(d.x - SPH.x, y - SPH.y) - SPH.r;            // se apagan al entrar en la esfera
+    const a = d.a * smooth(-30, 10, dr) * (0.55 + 0.45 * smooth(0, 220, y)) * (1 - smooth(330, 450, y)) * smooth(-10, 20, y);
+    put(dGeo, i, d.x, y, [34, 36, 46], a * DOTS * DIM, d.s);
+  });
+  done(dGeo);
+  // llamadas HUD: cuatro cuadritos + línea guía; parpadean cuadro sí, cuadro no
+  const on = Math.floor(tau * 30 + 0.5) % 2 === 1;
+  hGeo.attributes.aCol.array.fill(0);
+  HUDS.forEach(([t0, t1, x, y], h) => {
+    if (tau < t0 || tau > t1 || !on) return;
+    let i = h * HUD_N;
+    // cuatro cuadritos de ≈ 5×8 px (cada uno, dos puntos apilados); medidos en (1092–1116, 122–130) para la de τ ≈ 3 s
+    for (let b = 0; b < 4; b++) for (const dy of [-2, 2]) put(hGeo, i++, x - 9 + b * 6, y + dy, [14, 34, 90], 1, 3.0);
+    // línea guía debajo: de (−55, +16) sube a (−15, +6) y sigue horizontal hasta (+16, +6)
+    for (let s = 0; s < 70; s++) {
+      const u = s / 69, d = u * 71;
+      const lx = d < 41 ? x - 55 + d : x - 15 + (d - 41), ly = d < 41 ? y + 16 - d * 10 / 41 : y + 6;
+      put(hGeo, i++, lx, ly, [8, 26, 34], 1, 0.8);
+    }
+  });
+  done(hGeo);
+  renderer.render(scene, camera);
+}
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false);
+  const buf = renderer.getDrawingBufferSize(new THREE.Vector2());
+  U.uRes.value.copy(buf); U.uK.value = buf.y / REF.h; pMat.uniforms.uK.value = buf.y / REF.h;
+  const vw = REF.h * w / h;                               // se escala por altura; en pantallas más angostas se recortan los lados
+  camera.left = REF.w / 2 - vw / 2; camera.right = REF.w / 2 + vw / 2; camera.top = 0; camera.bottom = -REF.h;
+  camera.updateProjectionMatrix();
+}
+
+resize();
+let lastT = qn('t', 0);
+addEventListener('resize', () => { resize(); seek(lastT); });
+window.DUR = DUR;
+window.seek = (s) => { lastT = s; seek(s); };
+window.stats = { grain: NG, fibers: NF, fiberPoints: NF * FL, dots: DOTP.length, rows: ROWS.length, huds: HUDS.length };
+window.seek(lastT);
+if (Q.has('play')) {
+  const t0 = performance.now() - lastT * 1000;
+  const loop = (now) => { window.seek(((now - t0) / 1000) % DUR); requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>

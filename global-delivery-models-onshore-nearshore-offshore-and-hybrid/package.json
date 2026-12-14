@@ -1,0 +1,20 @@
+{
+  "name": "stratis-global-delivery-models-onshore-nearshore-offshore-and-hybrid",
+  "version": "1.0.0",
+  "description": "Loop de 5.567 s: caleidoscopio de estelas de luz azul que caen hacia la línea central (espejo en x y en y). Three.js en canvas (en vivo) + render determinista con Chrome headless y ffmpeg",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "preview": "node serve.mjs",
+    "stills": "node render.mjs --stills 0,1,2,3,4,5",
+    "loopcheck": "node render.mjs --loopcheck",
+    "render": "node render.mjs",
+    "render:60": "node render.mjs --fps 60",
+    "finalize": "node finalize.mjs",
+    "build": "node render.mjs && node render.mjs --loopcheck && node finalize.mjs"
+  },
+  "dependencies": {
+    "puppeteer-core": "^23.11.1",
+    "three": "^0.170.0"
+  }
+}

@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cruz de Luz</title>
+<!--
+  Réplica del banner "IT Architecture Assessment Methodology" (ref/: cuadros del video original de 8 s, 1302×478).
+  Una cruz de haces de luz muy desenfocada sobre azul marino: un haz vertical al centro (x ≈ 651, con bordes magenta
+  y un núcleo cian) y uno horizontal (y ≈ 240), y a los lados carriles de estelas horizontales azules, cian y magenta
+  que corren hacia afuera desde el haz vertical y titilan, separados por franjas oscuras (y ≈ 112 y 366).
+  Todo se dibuja nítido en un shader a 1/3 de resolución en dos capas que se desenfocan a lo largo de sus estelas
+  (capa horizontal: σ 22×14 px; haz vertical: σ 16×30 px; gauss separable);
+  la GPU escala el resultado con filtrado lineal.
+  Coordenadas: px del cuadro de referencia (x a la derecha, y hacia abajo). El cuadro se escala por altura y se centra.
+  Loop de ida y vuelta, como el original: el "tiempo de movimiento" s avanza de 0 a 4 en los primeros 4 s y retrocede
+  de 4 a 0 en los siguientes (más lento cerca del giro de t = 4, como se midió). En t = 0 y t = 8, s = 0: cierra sin costura.
+  Parámetros: ?play · ?t=2 · ?seed=7 · ?dim=1 (intensidad) · ?blur=1 (escala del desenfoque) · ?speed=1 (velocidad de las estelas)
+              ?density=1 (cantidad de estelas) · ?pulse=1 (pulso de brillo medido) · ?x3 (aclarado ×3, compara con ref/ref-sheet-x3.png)
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: rgb(24,42,93); overflow: hidden; }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+</style>
+<script type="importmap">{ "imports": { "three": "./node_modules/three/build/three.module.js" } }</script>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<script type="module">
+import * as THREE from 'three';
+THREE.ColorManagement.enabled = false;                    // los colores medidos se usan tal cual
+
+const Q = new URLSearchParams(location.search);
+const qn = (k, d) => (Q.has(k) ? Number(Q.get(k)) : d);
+const DUR = 8, HALF = DUR / 2;
+const REF = { w: 1302, h: 478 };
+const SEED = qn('seed', 7), DIM = qn('dim', 1), BLUR = qn('blur', 1), SPEED = qn('speed', 1), DENS = qn('density', 1);
+const X3 = Q.has('x3');
+
+// Tiempo de movimiento de ida y vuelta: s'(u) = 1 + K·cos(πu) → más rápido en t = 0/8 y más lento en el giro de t = 4
+// (en el original, la diferencia entre cuadros consecutivos cae ~25 % cerca del giro).
+const EASE = 0.14;
+const PULSE = 0.04 * qn('pulse', 1);
+function motionTime(t) {
+  const T = ((t % DUR) + DUR) % DUR;
+  const u = (T <= HALF ? T : DUR - T) / HALF;              // 0 → 1 → 0
+  return HALF * (u + EASE * Math.sin(Math.PI * u) / Math.PI);
+}
+
+// ---------- Renderer ----------
+const canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, preserveDrawingBuffer: !Q.has('play') });
+renderer.setPixelRatio(Q.has('play') ? Math.min(2, devicePixelRatio) : 1);
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2));
+quad.frustumCulled = false;
+const scene = new THREE.Scene(); scene.add(quad);
+
+// Ventana de la textura del campo, en px de referencia (más ancha que el cuadro para pantallas anchas y para el desenfoque).
+const DS = 3;                                             // px de referencia por texel
+const WIN = { x0: -420, x1: 1722, y0: -90, y1: 568 };
+const TW = Math.round((WIN.x1 - WIN.x0) / DS), TH = Math.round((WIN.y1 - WIN.y0) / DS);
+const rtOpts = { type: THREE.HalfFloatType, depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter };
+const rtField = new THREE.WebGLRenderTarget(TW, TH, rtOpts);
+const rtH = new THREE.WebGLRenderTarget(TW, TH, rtOpts);
+const rtV = new THREE.WebGLRenderTarget(TW, TH, rtOpts), rtV2 = new THREE.WebGLRenderTarget(TW, TH, rtOpts);
+
+const VS = `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
+
+// ---------- Campo nítido: estelas, haces y fondo ----------
+const fieldU = { uPart: { value: 0 }, uS: { value: 0 }, uSeed: { value: SEED }, uSpeed: { value: SPEED }, uDens: { value: DENS } };
+const fieldMat = new THREE.ShaderMaterial({
+  uniforms: fieldU, vertexShader: VS, depthTest: false, depthWrite: false,
+  fragmentShader: `
+    varying vec2 vUv;
+    uniform float uPart, uS, uSeed, uSpeed, uDens;
+    const float CX = 658.0, CY = 240.0;
+
+    float hash(vec3 p) { p = fract(p * vec3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yxz + 33.33); return fract((p.x + p.y) * p.z); }
+    float gauss(float x, float s) { return exp(-x * x / (2.0 * s * s)); }
+
+    // paleta de las estelas (antes del desenfoque: más saturada y viva que lo medido, que sale diluido)
+    vec3 streakCol(float h) {
+      if (h < 0.30) return vec3(0.06, 0.30, 0.60);         // azul
+      if (h < 0.56) return vec3(0.05, 0.35, 0.54);         // cian
+      if (h < 0.86) return vec3(0.40, 0.03, 0.11);         // magenta
+      return vec3(0.22, 0.13, 0.50);                       // violeta
+    }
+
+    // carriles de estelas horizontales: cada carril (alto LH) tiene trazos que corren hacia afuera del haz vertical
+    vec3 streaks(vec2 p, float LH, float layer) {
+      float d = p.x - CX, side = d < 0.0 ? 0.0 : 1.0;
+      // ondulación suave de los carriles (las estelas se ven onduladas en el original)
+      float yy = p.y + 4.0 * sin(p.x * 0.0075 + p.y * 0.013 + uS * 1.1 + layer * 2.0) + layer * LH * 0.5;
+      float j = floor(yy / LH), fy = fract(yy / LH);
+      float prof = gauss(fy - 0.5, 0.24);
+      float hj = hash(vec3(j, side + layer * 7.0, uSeed));
+      float v = mix(135.0, 435.0, hash(vec3(j, side + 3.0 + layer * 7.0, uSeed))) * uSpeed;
+      float CL = mix(120.0, 270.0, hash(vec3(j, side + 5.0 + layer * 7.0, uSeed)));
+      float along = abs(d) - v * uS + hj * 997.0;
+      float c = floor(along / CL), f = fract(along / CL);
+      vec3 k = vec3(j * 13.0 + c, side + layer * 7.0, uSeed);
+      if (hash(k + 1.0) > 0.9 * uDens) return vec3(0.0);
+      float len = mix(0.55, 1.0, hash(k + 2.0));
+      float st = hash(k + 3.0) * (1.0 - len);
+      float dash = smoothstep(st, st + 0.1, f) * (1.0 - smoothstep(st + len - 0.15, st + len, f));
+      float br = mix(0.3, 1.0, hash(k + 4.0)) * mix(0.5, 1.0, hj);
+      // titileo propio de cada trazo
+      br *= 0.55 + 0.45 * sin(uS * mix(3.6, 8.5, hash(k + 6.0)) + hash(k + 7.0) * 6.283);
+      return streakCol(hash(k + 5.0)) * dash * prof * min(br, 0.72) * 1.08;   // sin destellos aislados
+    }
+
+    // estelas verticales dentro del haz vertical: corren hacia afuera del haz horizontal (arriba y abajo)
+    vec3 vstreaks(vec2 p, float LW) {
+      float d = p.y - CY, side = d < 0.0 ? 0.0 : 1.0;
+      float xx = p.x + 3.0 * sin(p.y * 0.01 + uS * 0.9);
+      float j = floor(xx / LW), fx = fract(xx / LW);
+      float prof = gauss(fx - 0.5, 0.2);
+      float v = mix(125.0, 375.0, hash(vec3(j, side + 21.0, uSeed))) * uSpeed;
+      float CL = mix(80.0, 200.0, hash(vec3(j, side + 23.0, uSeed)));
+      float along = abs(d) - v * uS + hash(vec3(j, side + 25.0, uSeed)) * 997.0;
+      float c = floor(along / CL), f = fract(along / CL);
+      vec3 k = vec3(j * 17.0 + c, side + 30.0, uSeed);
+      if (hash(k + 1.0) > 0.7 * uDens) return vec3(0.0);
+      float len = mix(0.4, 0.95, hash(k + 2.0));
+      float st = hash(k + 3.0) * (1.0 - len);
+      float dash = smoothstep(st, st + 0.1, f) * (1.0 - smoothstep(st + len - 0.12, st + len, f));
+      float br = mix(0.4, 1.0, hash(k + 4.0)) * (0.55 + 0.45 * sin(uS * mix(3.6, 7.6, hash(k + 6.0)) + hash(k + 7.0) * 6.283));
+      float h = hash(k + 5.0);
+      vec3 col = h < 0.45 ? vec3(0.12, 0.42, 0.95) : h < 0.75 ? vec3(0.10, 0.62, 1.0) : vec3(0.55, 0.25, 0.75);
+      return col * dash * prof * br;
+    }
+
+    void main() {
+      vec2 p = vec2(mix(${WIN.x0.toFixed(1)}, ${WIN.x1.toFixed(1)}, vUv.x), mix(${WIN.y1.toFixed(1)}, ${WIN.y0.toFixed(1)}, vUv.y));
+      float dx = p.x - CX, dy = p.y - CY;
+
+      // haz vertical: ancho que crece hacia arriba y abajo (forma de reloj de arena suave)
+      float hw = 110.0 + 0.10 * abs(dy);
+      float inV = 1.0 - smoothstep(hw - 55.0, hw + 25.0, abs(dx));
+      float edgeY = smoothstep(0.0, 70.0, p.y) * smoothstep(478.0, 400.0, p.y);
+      if (uPart > 0.5) {
+        // capa del haz vertical (se desenfoca sobre todo en y, a lo largo de sus estelas)
+        vec3 v = vstreaks(p, 15.0) * inV * 0.75;
+        v += vec3(0.03, 0.068, 0.105) * inV;                                  // cuerpo del haz vertical
+        v += vec3(0.008, 0.03, 0.05) * gauss(dx, 60.0);                      // núcleo cian
+        v += vec3(0.16, 0.06, 0.18) * gauss(abs(dx) - hw + 26.0, 14.0) * 0.28; // bordes magenta
+        v += vec3(0.04, 0.04, 0.05) * gauss(dy, 40.0) * gauss(dx, 110.0);   // cruce lavanda, el punto más claro
+        gl_FragColor = vec4(v, 1.0);
+        return;
+      }
+
+      // fondo marino: más oscuro arriba y abajo
+      vec3 col = mix(vec3(0.020, 0.040, 0.132), vec3(0.032, 0.076, 0.198), edgeY);
+
+      // envolvente de los carriles: filas claras en y ≈ 60, 240, 414; franjas oscuras en y ≈ 112 y 366
+      float env = 0.3 + 0.75 * gauss(p.y - 56.0, 25.0) + 1.0 * gauss(p.y - 416.0, 27.0) + 0.4 * gauss(dy, 60.0)
+                + 0.3 * (gauss(p.y - 170.0, 20.0) + gauss(p.y - 312.0, 20.0));
+      env *= edgeY * 0.6 + 0.4;
+      vec3 st = 1.25 * streaks(p, 32.0, 0.0) + 0.85 * streaks(p, 42.0, 1.0) + 0.7 * streaks(p, 25.0, 2.0);
+      col += st * env * 1.05 * (1.0 - 0.45 * inV);
+
+      // resplandor ancho alrededor del haz vertical
+      col += vec3(0.015, 0.03, 0.07) * gauss(dx, 170.0) * (0.6 + 0.4 * edgeY);
+      // haz horizontal
+      col += vec3(0.11, 0.165, 0.21) * gauss(dy, 40.0) * (1.0 - 0.55 * inV);
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+});
+
+// ---------- Desenfoque gaussiano separable ----------
+const blurU = { tSrc: { value: null }, uDir: { value: new THREE.Vector2(1, 0) }, uSigma: { value: 1 } };
+const blurMat = new THREE.ShaderMaterial({
+  uniforms: blurU, vertexShader: VS, depthTest: false, depthWrite: false,
+  fragmentShader: `
+    varying vec2 vUv;
+    uniform sampler2D tSrc; uniform vec2 uDir; uniform float uSigma;
+    void main() {
+      vec3 acc = vec3(0.0); float wsum = 0.0;
+      for (int i = -24; i <= 24; i++) {
+        float x = float(i) * max(uSigma, 0.5) / 8.0;     // 49 muestras repartidas en ±3σ
+        float w = exp(-x * x / (2.0 * uSigma * uSigma + 1e-4));
+        acc += texture2D(tSrc, vUv + uDir * x).rgb * w; wsum += w;
+      }
+      gl_FragColor = vec4(acc / wsum, 1.0);
+    }`,
+});
+
+// ---------- Composición final en pantalla ----------
+const outU = { tSrc: { value: null }, tSrc2: { value: null }, uRes: { value: new THREE.Vector2(1, 1) }, uK: { value: 1 }, uGain: { value: 1 }, uDim: { value: DIM }, uX3: { value: X3 ? 1 : 0 } };
+const outMat = new THREE.ShaderMaterial({
+  uniforms: outU, vertexShader: VS, depthTest: false, depthWrite: false,
+  fragmentShader: `
+    uniform sampler2D tSrc, tSrc2; uniform vec2 uRes; uniform float uK, uGain, uDim, uX3;
+    const vec3 BASE = vec3(24.0, 42.0, 93.0) / 255.0;
+    void main() {
+      vec2 px = gl_FragCoord.xy;
+      vec2 p = vec2((px.x - uRes.x * 0.5) / uK + ${(REF.w / 2).toFixed(1)}, (uRes.y - px.y) / uK);
+      vec2 uv = vec2((p.x - ${WIN.x0.toFixed(1)}) / ${(WIN.x1 - WIN.x0).toFixed(1)}, (${WIN.y1.toFixed(1)} - p.y) / ${(WIN.y1 - WIN.y0).toFixed(1)});
+      vec3 col = (texture2D(tSrc, uv).rgb + texture2D(tSrc2, uv).rgb) * uGain;
+      col = BASE + (col - BASE) * uDim;
+      if (uX3 > 0.5) col = vec3(min(col.rg * 3.0, 1.0), clamp((col.b * 255.0 - 30.0) * 2.5 + 30.0, 0.0, 255.0) / 255.0);
+      col += (fract(sin(dot(px, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;   // tramado contra bandas
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+});
+
+// σ medidos en px de referencia (se pasan a texels de la textura del campo)
+const SIG_X = 22 * BLUR, SIG_Y = 14 * BLUR;          // capa horizontal: estelas largas
+const SIGV_X = 16 * BLUR, SIGV_Y = 30 * BLUR;        // haz vertical: desenfoque a lo largo de sus estelas
+function blur2(src, sx, sy, out) {
+  blurU.tSrc.value = src.texture; blurU.uDir.value.set(1 / TW, 0); blurU.uSigma.value = sx / DS; pass(blurMat, rtH);
+  blurU.tSrc.value = rtH.texture; blurU.uDir.value.set(0, 1 / TH); blurU.uSigma.value = sy / DS; pass(blurMat, out);
+}
+function pass(mat, target) { quad.material = mat; renderer.setRenderTarget(target); renderer.render(scene, camera); }
+
+function seek(sec) {
+  const S = motionTime(sec);
+  fieldU.uS.value = S;
+  // pulso de brillo medido en el original: máximos en s ≈ 0.6 y 3.6, mínimo en s ≈ 2 (±4 %)
+  outU.uGain.value = 1 + PULSE * Math.cos(2 * Math.PI * (S - 0.6) / 3.0);
+  fieldU.uPart.value = 0; pass(fieldMat, rtField); blur2(rtField, SIG_X, SIG_Y, rtV);
+  fieldU.uPart.value = 1; pass(fieldMat, rtField); blur2(rtField, SIGV_X, SIGV_Y, rtV2);
+  outU.tSrc.value = rtV.texture; outU.tSrc2.value = rtV2.texture; pass(outMat, null);
+}
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false);
+  const buf = renderer.getDrawingBufferSize(new THREE.Vector2());
+  outU.uRes.value.copy(buf); outU.uK.value = buf.y / REF.h;   // se escala por altura; en pantallas angostas se recortan los lados
+}
+
+resize();
+let lastT = qn('t', 0);
+addEventListener('resize', () => { resize(); seek(lastT); });
+window.DUR = DUR;
+window.seek = (s) => { lastT = s; seek(s); };
+window.stats = { field: `${TW}x${TH}`, sigma: [SIG_X, SIG_Y, SIGV_X, SIGV_Y], ease: EASE };
+window.seek(lastT);
+if (Q.has('play')) {
+  const t0 = performance.now() - lastT * 1000;
+  const loop = (now) => { window.seek(((now - t0) / 1000) % DUR); requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>
